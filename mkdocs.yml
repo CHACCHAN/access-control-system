@@ -1,4 +1,27 @@
-site_name: Access Control System 仕様書
+site_name: access-control-system 仕様書
 docs_dir: docs
 theme:
   name: mkdocs
+
+nav:
+  - トップ: index.md
+  - 概要:
+      - アーキテクチャ: overview/architecture.md
+  - 顔認証:
+      - 顔認識: face-auth/face-recognition.md
+      - 顔登録: face-auth/face-registration.md
+  - ジェスチャー:
+      - ジェスチャー制御: gesture/gesture-control.md
+  - カメラ:
+      - カメラキャプチャ: camera/camera-capture.md
+  - API連携:
+      - 外部API: api/external-api.md
+      - HTTPルーティング: api/http-routing.md
+  - 設定:
+      - 設定: settings/settings.md
+  - UI:
+      - 画面仕様: ui/screens.md
+      - デザインカスタマイズ: ui/design-customization.md
+  - 運用:
+      - キオスク運用: system/kiosk-operations.md
+      - ビルド・デプロイ: system/build-and-deploy.md
