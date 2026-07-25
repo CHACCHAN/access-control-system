@@ -36,3 +36,6 @@ src-tauri/target/
 src-tauri/resources/models/
 src-tauri/resources/onnxruntime/
 *onnx
+
+.claude
+.codex
