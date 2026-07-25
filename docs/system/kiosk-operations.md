@@ -32,8 +32,8 @@ X セッション唯一のクライアントとして起動する構成を前提
   (1.5 秒フェード)。顔が写る(推論間隔≒1秒以内)か操作すると 0.3 秒で復帰。
 - 半減光中も顔認証ループ・カメラ配信は動き続ける(顔検出が復帰トリガーのため)。
   DPMS には触れない(物理消灯は自動消灯の役割)。
-- 設定画面・外部サイト表示中・完全消灯中は判定を止める(外部サイトは iframe 内の
-  操作が window に届かず誤減光するため)。
+- 設定画面・外部サイト表示中・完全消灯中は判定を止める(外部サイトは装飾なしの
+  別ウィンドウで表示するため、その中の操作が window に届かず誤減光するため)。
 - 自動消灯(screenOffMinutes)の無操作タイマーとは独立して動く。
 
 ### 画面消灯(ScreenDimmer)
@@ -93,4 +93,7 @@ X セッション唯一のクライアントとして起動する構成を前提
 - `tauri build` で deb を生成。ONNX モデル(5 点)と libonnxruntime.so を
   リソースとして同梱する(`tauri.conf.json` の `bundle.resources`)。
 - HTTP アクセス(plugin-http)の capability は `http://*:*` / `https://*:*`
-  (外部サイトを任意 URL で開けるようにするため)→ [api/http-routing.md](../api/http-routing.md)。
+  (メンバー取得・在室更新等のAPIエンドポイントを任意 URL で設定できるようにする
+  ため)→ [api/http-routing.md](../api/http-routing.md)。外部サイトは装飾なしの
+  別ウィンドウで直接開くため plugin-http は経由しない
+  → [ui/screens.md](../ui/screens.md)。

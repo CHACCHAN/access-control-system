@@ -1,5 +1,12 @@
 import type { Dispatch, SetStateAction } from "react";
-import { MAX_EXTERNAL_SITES, type AppSettings } from "@/shared/hooks/useSettings";
+import {
+  clampExternalSiteZoom,
+  EXTERNAL_SITE_ZOOM_AUTO,
+  EXTERNAL_SITE_ZOOM_MAX,
+  EXTERNAL_SITE_ZOOM_MIN,
+  MAX_EXTERNAL_SITES,
+  type AppSettings,
+} from "@/shared/hooks/useSettings";
 import { LinkIcon } from "@/shared/ui/icons";
 import { Field, INPUT_CLASS, MONO_INPUT_CLASS, SectionHeader, SettingsCard } from "../fields";
 import { ExternalSitesField } from "./ExternalSitesField";
@@ -88,10 +95,51 @@ export function ConnectionSection({ draft, setDraft }: SectionProps) {
         <div className="border-t border-dashed border-slate-200 pt-5 dark:border-white/10">
           <Field
             label="外部サイト"
-            hint={`トップ画面の地球儀ボタンから開くサイト(ポータル等)。複数登録すると一覧から選べます(最大${MAX_EXTERNAL_SITES}件)。サイトごとに認証トークン等のHTTPヘッダーを付与できます。サイト側のJavaScriptは実行されないため、通常のWebページ向けです`}
+            hint={`トップ画面の地球儀ボタンから開くサイト(ポータル等)。複数登録すると一覧から選べます(最大${MAX_EXTERNAL_SITES}件)。別ウィンドウでネイティブに開くため、サイト側のJavaScriptもそのまま動作します。ヘッダー認証が必要なサイトは開けません`}
           >
             <ExternalSitesField draft={draft} setDraft={setDraft} />
           </Field>
+
+          <div className="mt-5">
+            <Field
+              label="外部サイトの表示倍率"
+              htmlFor="external-site-zoom"
+              hint="モニタの解像度からOSのHiDPI対応が検出できない場合、外部サイトの表示が小さくなることがあります。自動判定がずれる場合はここで固定の倍率を指定してください(0=自動)"
+            >
+              <div className="flex items-center gap-3">
+                <input
+                  id="external-site-zoom"
+                  type="range"
+                  aria-label="外部サイトの表示倍率"
+                  min={EXTERNAL_SITE_ZOOM_MIN}
+                  max={EXTERNAL_SITE_ZOOM_MAX}
+                  step={0.1}
+                  value={draft.externalSiteZoom}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      externalSiteZoom: clampExternalSiteZoom(e.target.valueAsNumber),
+                    }))
+                  }
+                  className="h-2 flex-1 cursor-pointer appearance-none rounded-full bg-slate-200 accent-cyan-500 dark:bg-slate-800"
+                />
+                <span className="w-16 shrink-0 text-right font-mono text-sm text-slate-600 dark:text-slate-300">
+                  {draft.externalSiteZoom === EXTERNAL_SITE_ZOOM_AUTO
+                    ? "自動"
+                    : `${draft.externalSiteZoom.toFixed(1)}倍`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((d) => ({ ...d, externalSiteZoom: EXTERNAL_SITE_ZOOM_AUTO }))
+                  }
+                  className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 dark:border-white/10 dark:text-slate-300 dark:hover:border-cyan-400/50 dark:hover:text-cyan-400"
+                >
+                  自動に戻す
+                </button>
+              </div>
+            </Field>
+          </div>
         </div>
       </div>
     </SettingsCard>

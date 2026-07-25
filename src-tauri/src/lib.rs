@@ -6,6 +6,7 @@ use tauri::State;
 
 mod audio;
 mod camera_capture;
+mod external_webview;
 mod settings;
 mod vision;
 
@@ -325,6 +326,7 @@ pub fn run() {
         .manage(vision::WakeWatchState::default())
         .manage(SystemStatsState::default())
         .manage(audio::AudioState::default())
+        .manage(external_webview::LastBounds::default())
         .invoke_handler(tauri::generate_handler![
             audio::play_ui_sound,
             shutdown_computer,
@@ -347,13 +349,20 @@ pub fn run() {
             vision::capture_face_embedding,
             vision::detect_gesture,
             vision::start_wake_watch,
-            vision::stop_wake_watch
+            vision::stop_wake_watch,
+            external_webview::create_external_webview,
+            external_webview::update_external_webview_bounds,
+            external_webview::navigate_external_webview,
+            external_webview::reload_external_webview,
+            external_webview::go_back_external_webview,
+            external_webview::destroy_external_webview
         ])
-        .setup(|_app| {
+        .setup(|app| {
             #[cfg(target_os = "linux")]
             {
                 disable_x_screen_blanking();
             }
+            external_webview::register_focus_guard(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -69,47 +69,24 @@ describe("normalizeSettings", () => {
     // 旧設定(単一 portalUrl)→ 外部サイト1件へ移行
     const migrated = normalizeSettings({ portalUrl: "https://portal.example.com" });
     expect(migrated.externalSites).toEqual([
-      { name: "ポータルサイト", url: "https://portal.example.com", headers: [] },
+      { name: "ポータルサイト", url: "https://portal.example.com" },
     ]);
 
-    // 一覧が既にあれば portalUrl は無視。不正な要素・空行は除去、型も正規化
+    // 一覧が既にあれば portalUrl は無視。不正な要素・空行は除去、型も正規化。
+    // 旧データに残っている headers フィールドは無視して構わない(廃止済み)。
     const settings = normalizeSettings({
       portalUrl: "https://old.example.com",
       externalSites: [
-        { name: "Wiki", url: "https://wiki.example.com" },
+        { name: "Wiki", url: "https://wiki.example.com", headers: [{ name: "X-Api-Key", value: "x" }] },
         { name: "", url: "" },
         "invalid",
         { name: 123, url: "https://a.example.com" },
       ],
     });
     expect(settings.externalSites).toEqual([
-      { name: "Wiki", url: "https://wiki.example.com", headers: [] },
-      { name: "", url: "https://a.example.com", headers: [] },
+      { name: "Wiki", url: "https://wiki.example.com" },
+      { name: "", url: "https://a.example.com" },
     ]);
-  });
-
-  test("外部サイトのHTTPヘッダーを正規化する(名前が空の行・不正型は除去)", () => {
-    const settings = normalizeSettings({
-      externalSites: [
-        {
-          name: "Portal",
-          url: "https://portal.example.com",
-          headers: [
-            { name: " Authorization ", value: "Bearer xyz" },
-            { name: "", value: "orphan-value" },
-            { name: "X-Api-Key", value: 123 },
-            "invalid",
-          ],
-        },
-        // headers 未定義の旧データは空配列で補完
-        { name: "Wiki", url: "https://wiki.example.com" },
-      ],
-    });
-    expect(settings.externalSites[0].headers).toEqual([
-      { name: "Authorization", value: "Bearer xyz" },
-      { name: "X-Api-Key", value: "" },
-    ]);
-    expect(settings.externalSites[1].headers).toEqual([]);
   });
 
   test("ジェスチャーのカウントダウン秒数を0〜10へクランプする", () => {
@@ -121,6 +98,14 @@ describe("normalizeSettings", () => {
       normalizeSettings({ gestureCountdownSeconds: Number.NaN }).gestureCountdownSeconds,
     ).toBe(3);
     expect(normalizeSettings({ gestureCountdownSeconds: 2.6 }).gestureCountdownSeconds).toBe(3);
+  });
+
+  test("外部サイトの表示倍率を0〜3へクランプする(0=自動)", () => {
+    expect(normalizeSettings({}).externalSiteZoom).toBe(0);
+    expect(normalizeSettings({ externalSiteZoom: 2 }).externalSiteZoom).toBe(2);
+    expect(normalizeSettings({ externalSiteZoom: 99 }).externalSiteZoom).toBe(3);
+    expect(normalizeSettings({ externalSiteZoom: -5 }).externalSiteZoom).toBe(0);
+    expect(normalizeSettings({ externalSiteZoom: Number.NaN }).externalSiteZoom).toBe(0);
   });
 
   test("Socket.IOの購読設定は空・不正型なら既定値へ戻す", () => {

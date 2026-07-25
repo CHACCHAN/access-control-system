@@ -87,7 +87,8 @@ function MainScreen() {
 
   // 人物不在時の減光(自動消灯とは別の第1段階)。顔検出(下の onFaceSeen)と
   // 操作が両方途切れると半減光する。設定画面・外部サイト・完全消灯中は判定しない
-  // (外部サイト閲覧中は iframe 内の操作が window へ届かず、誤減光するため)。
+  // (外部サイトは装飾なしの別ウィンドウで表示するため、その中の操作が
+  // このアプリの window へ届かず、誤減光するため)。
   const { isDim: isPresenceDim, reportPresence } = usePresenceDim(
     settings.presenceDimmingEnabled && !isSettingsOpen && !isExternalSiteOpen && !isScreenDimmed,
   );

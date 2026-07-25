@@ -55,28 +55,31 @@ export const GESTURE_COUNTDOWN_MIN = 0;
 export const GESTURE_COUNTDOWN_MAX = 10;
 export const GESTURE_COUNTDOWN_DEFAULT = 3;
 
-// 外部サイトのページ取得時に付与する任意の HTTP ヘッダー(認証トークン等)。
-// ページ本体の取得とリンク・フォームの遷移(すべてサーバサイド経由)に適用される。
-// CSS・画像などのサブリソースはブラウザが直接読むため対象外。
-export interface ExternalSiteHeader {
-  name: string;
-  value: string;
-}
-
 // 外部サイト(ポータル・Wiki・スケジュール表など)。トップ画面の地球儀ボタン
-// からアプリ内ブラウザ(サーバサイド取得型)で開く。
+// からネイティブの別Webview(マルチウェブビュー)で開く。対象サイトのJSは
+// そのまま動作する(サーバサイド取得型だった旧方式と異なり、認証用HTTPヘッダー
+// の付与はできない → docs/ui/screens.md)。
 export interface ExternalSite {
   /** 一覧に表示する名前(空なら URL のホスト名を表示) */
   name: string;
   url: string;
-  /** ページ取得時に付与する HTTP ヘッダー(任意) */
-  headers: ExternalSiteHeader[];
 }
 
 /** 登録できる外部サイトの上限(設定画面・正規化の両方で使う) */
 export const MAX_EXTERNAL_SITES = 12;
-/** 1サイトに登録できる HTTP ヘッダーの上限 */
-export const MAX_SITE_HEADERS = 8;
+
+// 外部サイトの表示ズーム倍率。0 は「自動」(モニタ解像度から動的に決める。
+// → src-tauri/src/external_webview.rs の compute_content_zoom)を意味する。
+// Rust側も settings.json から読むため、キー名は src-tauri/src/settings.rs と揃えること。
+export const EXTERNAL_SITE_ZOOM_AUTO = 0;
+export const EXTERNAL_SITE_ZOOM_MIN = EXTERNAL_SITE_ZOOM_AUTO;
+export const EXTERNAL_SITE_ZOOM_MAX = 3;
+
+/** 外部サイトの表示ズーム倍率を許容範囲にクランプする(不正値は自動へ)。 */
+export function clampExternalSiteZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return EXTERNAL_SITE_ZOOM_AUTO;
+  return Math.min(EXTERNAL_SITE_ZOOM_MAX, Math.max(EXTERNAL_SITE_ZOOM_MIN, zoom));
+}
 
 // パフォーマンス調整。推論のポーリング間隔やカメラ配信のパラメータを
 // 端末スペックに合わせて設定画面から調整できるようにする。
@@ -215,6 +218,8 @@ export interface AppSettings {
   // 外部サイト(ポータル等)。トップ画面の地球儀ボタンからアプリ内ブラウザで開く。
   // 複数登録すると一覧から選択、1件なら直接開く
   externalSites: ExternalSite[];
+  // 外部サイトの表示ズーム倍率。0 は自動(モニタ解像度から判定)
+  externalSiteZoom: number;
   // 顔特徴ベクトル登録 API(POST {postEndpoint}/{username})
   postEndpoint: string;
   // 在室状況更新 API(POST {attendanceEndpoint})。descriptor 登録とは別のエンドポイント。
@@ -253,6 +258,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   presenceDimmingEnabled: true,
   getEndpoint: "",
   externalSites: [],
+  externalSiteZoom: EXTERNAL_SITE_ZOOM_AUTO,
   postEndpoint: "",
   attendanceEndpoint: "",
   wsEndpoint: "",
@@ -269,19 +275,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appearance: DEFAULT_APPEARANCE,
 };
 
-/** 外部サイトの HTTP ヘッダー一覧の正規化(名前が空の行・不正型は除去)。 */
-function normalizeSiteHeaders(raw: unknown): ExternalSiteHeader[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((header): header is Record<string, unknown> => !!header && typeof header === "object")
-    .map((header) => ({
-      name: typeof header.name === "string" ? header.name.trim() : "",
-      value: typeof header.value === "string" ? header.value : "",
-    }))
-    .filter((header) => header.name !== "")
-    .slice(0, MAX_SITE_HEADERS);
-}
-
 /** 外部サイト一覧の正規化。旧設定(単一の portalUrl)からの移行も行う。 */
 function normalizeExternalSites(stored: Partial<AppSettings>): ExternalSite[] {
   // 保存データは型未保証のため unknown として検証する
@@ -291,7 +284,6 @@ function normalizeExternalSites(stored: Partial<AppSettings>): ExternalSite[] {
     .map((site) => ({
       name: typeof site.name === "string" ? site.name : "",
       url: typeof site.url === "string" ? site.url : "",
-      headers: normalizeSiteHeaders(site.headers),
     }))
     // 完全な空行は保存しない(編集途中の行を残さない)
     .filter((site) => site.name.trim() !== "" || site.url.trim() !== "")
@@ -300,7 +292,7 @@ function normalizeExternalSites(stored: Partial<AppSettings>): ExternalSite[] {
   // 旧バージョンの portalUrl(単一URL)からの移行
   const legacyPortalUrl = (stored as { portalUrl?: unknown }).portalUrl;
   if (sites.length === 0 && typeof legacyPortalUrl === "string" && legacyPortalUrl.trim() !== "") {
-    sites.push({ name: "ポータルサイト", url: legacyPortalUrl, headers: [] });
+    sites.push({ name: "ポータルサイト", url: legacyPortalUrl });
   }
   return sites;
 }
@@ -379,6 +371,11 @@ export function normalizeSettings(value: unknown): AppSettings {
         : DEFAULT_SETTINGS.presenceDimmingEnabled,
     getEndpoint: stringValue(stored.getEndpoint, DEFAULT_SETTINGS.getEndpoint),
     externalSites: normalizeExternalSites(stored),
+    externalSiteZoom: clampExternalSiteZoom(
+      typeof stored.externalSiteZoom === "number"
+        ? stored.externalSiteZoom
+        : EXTERNAL_SITE_ZOOM_AUTO,
+    ),
     postEndpoint: stringValue(stored.postEndpoint, DEFAULT_SETTINGS.postEndpoint),
     attendanceEndpoint: stringValue(
       stored.attendanceEndpoint,
@@ -543,10 +540,7 @@ function cloneSettings(settings: AppSettings): AppSettings {
     gestureStatusMap: { ...settings.gestureStatusMap },
     performance: { ...settings.performance },
     appearance: { ...settings.appearance },
-    externalSites: settings.externalSites.map((site) => ({
-      ...site,
-      headers: site.headers.map((header) => ({ ...header })),
-    })),
+    externalSites: settings.externalSites.map((site) => ({ ...site })),
   };
 }
 

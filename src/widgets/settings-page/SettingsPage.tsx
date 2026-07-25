@@ -102,8 +102,6 @@ function validateSettings(settings: AppSettings): ValidationError | null {
     }
   }
 
-  // HTTP ヘッダー名として使える文字(RFC 9110 の token)
-  const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   for (const site of settings.externalSites) {
     const label = site.name.trim() || site.url || "(名称未設定)";
     if (!site.url.trim()) return connectionError(`外部サイト「${label}」のURLが未入力です`);
@@ -113,18 +111,6 @@ function validateSettings(settings: AppSettings): ValidationError | null {
       }
     } catch {
       return connectionError(`外部サイト「${label}」のURL形式が不正です(http/httpsのみ)`);
-    }
-    for (const header of site.headers) {
-      const name = header.name.trim();
-      if (name === "") continue; // 空行は保存時に除去される
-      if (!HEADER_NAME_PATTERN.test(name)) {
-        return connectionError(
-          `外部サイト「${label}」のヘッダー名「${header.name}」が不正です(英数字と記号のみ、空白・コロン不可)`,
-        );
-      }
-      if (/[\r\n]/.test(header.value)) {
-        return connectionError(`外部サイト「${label}」のヘッダー値に改行は使えません`);
-      }
     }
   }
   return null;

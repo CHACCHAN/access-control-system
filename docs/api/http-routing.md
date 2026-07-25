@@ -1,10 +1,10 @@
 # HTTP 通信経路仕様(CORS 回避を含む)
 
-外部 API への HTTP リクエストは、実行環境によって経路が異なる。
-分岐は `src/shared/lib/httpClient.ts` の `httpFetch` に集約されている。
-外部サイトの HTML 取得(→ [ui/screens.md](../ui/screens.md))も
-同じ `httpFetch` を使う。`httpFetch` はリダイレクト追跡後の最終 URL を
-`Response.url` として引き継ぐ。
+外部 API(メンバー取得・顔特徴ベクトル登録・在室状況更新)への HTTP
+リクエストは、実行環境によって経路が異なる。分岐は
+`src/shared/lib/httpClient.ts` の `httpFetch` に集約されている。
+外部サイト(→ [ui/screens.md](../ui/screens.md))は装飾なしの別ウィンドウで
+直接開くため、この経路(httpFetch / plugin-http)は経由しない。
 
 ## 経路一覧
 
@@ -20,7 +20,7 @@ flowchart TD
   env -- "実機(Tauri)" --> plugin["tauri-plugin-http<br>(Rust reqwest)"]
   env -- "開発ブラウザ(bun run dev)" --> proxy["localhost:8787/proxy?url=…<br>中継サーバー(Bun)"]
   env -- "その他(vite preview 等)" --> raw["ブラウザ標準 fetch"]
-  plugin --> target["外部 API / 外部サイト"]
+  plugin --> target["外部 API"]
   proxy --> target
   raw -- "CORS 制約あり" --> target
 ```
@@ -31,10 +31,11 @@ flowchart TD
   サーバーが `Access-Control-Allow-Origin` を返さなくても疎通できる。
 - capability(`src-tauri/capabilities/default.json`)の許可 URL は
   `http://*:*` / `https://*:*`(任意ホスト・任意ポート)。
-  かつては `https://*.chibatech.ac.jp/*` に限定していたが、外部サイト
-  (`externalSites`。設定でいつでも変更できる任意 URL)を同じ経路で取得する
-  仕様になったため撤廃した。パターンは URLPattern 形式で、ポート既定値の
-  URL(ポート表記なし)にも `*` はマッチする。
+  メンバー取得・在室状況更新等のAPIエンドポイントは設定でいつでも変更できる
+  任意 URL のため、特定ドメインには絞れない。パターンは URLPattern 形式で、
+  ポート既定値の URL(ポート表記なし)にも `*` はマッチする。
+  外部サイト(`externalSites`)は装飾なしの別ウィンドウで直接開くため、
+  この capability(plugin-http)は経由しない → [ui/screens.md](../ui/screens.md)。
 
 ## 開発時ブラウザ(中継サーバー)
 
@@ -45,13 +46,8 @@ flowchart TD
   リクエストし、中継サーバーがサーバーサイド fetch で転送する。
 - メソッド・ボディ(GET/HEAD 以外は生バイト列をそのまま)・ヘッダーを引き継ぐ。
   ただし `host` / `origin` / `referer` / `connection` / `content-length` は転送前に除去。
-- OPTIONS プリフライトには 204 + CORS 許可ヘッダーで応答する。
-  許可ヘッダーは `Access-Control-Request-Headers` の要求値をそのまま反映する
-  (外部サイト設定の任意 HTTP ヘッダー(X-Api-Key 等)を通すため。要求が無い
-  場合の既定は `Authorization, Content-Type, Accept`)。
-- 転送先の最終 URL(リダイレクト追跡後)を `X-Final-Url` ヘッダーで返す
-  (`Access-Control-Expose-Headers` で公開)。外部サイト表示が
-  相対 URL の解決基準として使う。
+- OPTIONS プリフライトには 204 + CORS 許可ヘッダー(`Authorization, Content-Type,
+  Accept`)で応答する。
 - 転送失敗時は 502 でエラーメッセージを返す。
 - ポート番号はフロント(`httpClient.ts` の `DEV_PROXY_PORT`)と一致させること。
   `scripts/dev.ts` が `DEV_PROXY_PORT` をVite公開変数へ引き継ぐため、環境変数で変更しても

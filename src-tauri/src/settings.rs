@@ -8,6 +8,21 @@ use tauri_plugin_store::StoreExt;
 pub const SETTINGS_STORE_FILE: &str = "settings.json";
 pub const SETTINGS_KEY: &str = "settings";
 const PERFORMANCE_KEY: &str = "performance";
+const EXTERNAL_SITE_ZOOM_KEY: &str = "externalSiteZoom";
+
+/// 外部サイトの表示ズーム倍率(設定画面「外部サイトの表示倍率」で調整可能)。
+/// 0.0 は「自動」を意味し、モニタ解像度から動的に決める
+/// (→ src-tauri/src/external_webview.rs の compute_content_zoom)。
+/// 不正値・未設定は自動(0.0)にフォールバックする。
+pub fn load_external_site_zoom(app: &AppHandle) -> f64 {
+    app.store(SETTINGS_STORE_FILE)
+        .ok()
+        .and_then(|store| store.get(SETTINGS_KEY))
+        .and_then(|settings| settings.get(EXTERNAL_SITE_ZOOM_KEY).cloned())
+        .and_then(|v| v.as_f64())
+        .map(|v| v.clamp(0.0, 3.0))
+        .unwrap_or(0.0)
+}
 
 /// Rust 側が参照するパフォーマンス設定。設定画面から調整できる。
 /// 不正値・未設定の場合は既定値(従来の定数と同じ値)にフォールバックし、

@@ -24,9 +24,6 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "Access-Control-Allow-Headers": "Authorization,Content-Type,Accept",
-  // 中継経由では Response.url が中継サーバのURLになるため、転送先の
-  // 最終URL(リダイレクト追跡後)を X-Final-Url で伝える(ポータル表示で使用)。
-  "Access-Control-Expose-Headers": "X-Final-Url",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -35,13 +32,9 @@ Bun.serve({
   hostname: "127.0.0.1",
   port: PROXY_PORT,
   async fetch(req) {
-    // CORS プリフライト。外部サイト設定で任意のヘッダー(X-Api-Key 等)を
-    // 付与できるため、要求されたヘッダーをそのまま許可して転送に通す。
+    // CORS プリフライト。
     if (req.method === "OPTIONS") {
-      const requestedHeaders = req.headers.get("access-control-request-headers");
-      const headers = { ...CORS_HEADERS };
-      if (requestedHeaders) headers["Access-Control-Allow-Headers"] = requestedHeaders;
-      return new Response(null, { status: 204, headers });
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
     const target = new URL(req.url).searchParams.get("url");
@@ -79,7 +72,6 @@ Bun.serve({
       const respHeaders = new Headers(CORS_HEADERS);
       const contentType = upstream.headers.get("content-type");
       if (contentType) respHeaders.set("Content-Type", contentType);
-      if (upstream.url) respHeaders.set("X-Final-Url", upstream.url);
 
       return new Response(upstream.body, {
         status: upstream.status,

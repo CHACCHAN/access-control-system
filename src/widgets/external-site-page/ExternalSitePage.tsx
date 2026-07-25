@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { httpFetch } from "@/shared/lib/httpClient";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useSettings, type ExternalSite } from "@/shared/hooks/useSettings";
 import {
   ArrowLeftIcon,
@@ -8,14 +9,20 @@ import {
   HomeIcon,
   RestartIcon,
 } from "@/shared/ui/icons";
-import { decodeHtmlBytes, injectBase, isHtmlContentType, stripScripts } from "./externalSiteHtml";
+import {
+  createExternalWebview,
+  destroyExternalWebview,
+  EXTERNAL_WEBVIEW_NAVIGATED_EVENT,
+  goBackExternalWebview,
+  navigateExternalWebview,
+  reloadExternalWebview,
+  updateExternalWebviewBounds,
+  type ExternalWebviewBounds,
+} from "@/shared/lib/externalWebviewApi";
 
 interface ExternalSitePageProps {
   onClose: () => void;
 }
-
-// 外部サイトのため API より余裕を持たせる
-const SITE_FETCH_TIMEOUT_MS = 20_000;
 
 function isValidSiteUrl(url: string): boolean {
   try {
@@ -37,53 +44,48 @@ function siteDisplayName(site: ExternalSite): string {
   }
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
- * 設定されたサイト別 HTTP ヘッダー(認証トークン等)をリクエスト用に整形する。
- * ページ本体の取得とリンク・フォーム遷移(サーバサイド経由の全リクエスト)に
- * 適用される。CSS・画像などのサブリソースはブラウザが直接読むため対象外。
+ * プレースホルダーの座標・サイズ(CSS論理ピクセル)を返す。
+ *
+ * Rust側(external_webview.rs)へはこの論理ピクセル値をそのまま渡す。物理
+ * ピクセルへの変換はRust側で window.scale_factor()(他コマンドと同じ、GDK基準の
+ * 信頼できる値)を使って行う。WebKitGTKのdevicePixelRatioがこのLinux環境で
+ * GDKのスケールと食い違う可能性を避けるため、フロント側では変換しない。
  */
-function siteRequestHeaders(site: ExternalSite | null): Record<string, string> {
-  const headers: Record<string, string> = {};
-  for (const header of site?.headers ?? []) {
-    const name = header.name.trim();
-    if (name) headers[name] = header.value;
-  }
-  return headers;
-}
-
-/** リダイレクト追跡後の最終URLを特定する(相対URL解決の基準)。 */
-function resolveFinalUrl(response: Response, requestedUrl: string): string {
-  // 開発時の中継サーバは Response.url が中継URLになるため専用ヘッダーで受け取る
-  const headerUrl = response.headers.get("x-final-url");
-  if (headerUrl && isValidSiteUrl(headerUrl)) return headerUrl;
-  if (response.url && !response.url.includes("/proxy?url=") && isValidSiteUrl(response.url)) {
-    return response.url;
-  }
-  return requestedUrl;
-}
-
-interface NavigateOptions {
-  method?: "GET" | "POST";
-  body?: URLSearchParams;
-  /** true なら現在ページを履歴へ積まない(サイトを開いた直後・再読み込み・戻る) */
-  replace?: boolean;
+function boundsOf(el: HTMLElement): ExternalWebviewBounds {
+  const rect = el.getBoundingClientRect();
+  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 }
 
 /**
  * 外部サイト(ポータル・Wiki 等)の閲覧ページ。
  *
- * 設定(API接続)に登録した外部サイトを一覧表示し、選択したサイトを
- * アプリ内ブラウザで開く(1件だけ登録されている場合は直接開く)。
+ * 設定(API接続)に登録した外部サイトを一覧表示し、選択したサイトを開く
+ * (1件だけ登録されている場合は直接開く)。
  *
- * iframe に URL を直接読み込ませる方式は、サイト側の X-Frame-Options /
- * CSP(frame-ancestors)で拒否される。そのため他の API と同じ通信経路
- * (開発時=中継サーバ / 実機=Rust reqwest の plugin-http)で HTML を取得し、
- * <script> を除去・<base> を注入してから同一オリジンの iframe へ書き込む。
- * ページ内のリンク・フォームはクリック/送信を横取りして同じ経路で遷移する
- * (=すべての通信がサーバサイド経由になる)。
+ * 表示方式: このコンポーネントは「プレースホルダー」のdiv(位置・サイズの
+ * 基準)を用意するだけで、実際の描画は Rust 側が生成する**装飾なしの別
+ * ウィンドウ**(WebviewUrl::External、常に最前面・タスクバー非表示)が担う。
+ * 対象サイトのJavaScript・フォーム・SPA的な画面遷移がそのまま動作する
+ * (→ src-tauri/src/external_webview.rs)。
  *
- * 制約: サイト側の JavaScript は実行しない(セキュリティ上も意図的)。
- * サーバーレンダリングされた通常のサイト向け。
+ * 当初はTauriのマルチウェブビュー機能(1ウィンドウ内に複数Webviewを埋め込む
+ * `Window::add_child`)で実装したが、Linux/X11実機でウィンドウ内の座標計算が
+ * 正しいにもかかわらず表示位置が大きくズレる問題が解消しなかったため、
+ * メインウィンドウの生成と同じ標準API(WebviewWindowBuilder)による独立した
+ * 別ウィンドウ方式に変更した(→ external_webview.rs 冒頭コメント)。
+ *
+ * 旧方式(Rust経由でHTMLをfetchし<script>除去のうえ同一オリジンiframeへ
+ * 描画)はサイト側JSが一切動かず、サイトごとのHTTPヘッダー(認証トークン等)
+ * を付与できていたが、別ウィンドウへの直接ナビゲーションには任意ヘッダーを
+ * 付与する手段が無いため、この置き換えでヘッダー機能は廃止した。
+ *
+ * 開発時(bun run dev, isTauri() が false)はRust側が動かないため別ウィンドウ
+ * 生成を無効化し、プレースホルダーには案内とリンクのみ出す。
  */
 export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
   const { settings } = useSettings();
@@ -95,195 +97,124 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
     sites.length === 1 ? sites[0] : null,
   );
 
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [showSlowHint, setShowSlowHint] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const placeholderRef = useRef<HTMLDivElement | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
+  const [webviewError, setWebviewError] = useState<string | null>(null);
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [canGoBack, setCanGoBack] = useState(false);
+  // Webview生成のやり直し(再試行ボタン)を促す世代カウンタ
+  const [attempt, setAttempt] = useState(0);
+  // 1回目のナビゲーション(初回ロード)以降が来たら「戻る」を活性化する近似値。
+  // Webview側にブラウザ履歴を直接問い合わせるAPIが無いための簡易カウント。
+  const navigationCountRef = useRef(0);
 
-  const currentUrlRef = useRef<string | null>(null);
-  const historyRef = useRef<string[]>([]);
-  // 進行中の取得を識別し、遅れて届いた古いページで新しいページを上書きしない
-  const requestSeqRef = useRef(0);
-  // エラー時の「再試行」用に最後に要求したURLを保持
-  const lastAttemptRef = useRef<{ url: string; options: NavigateOptions } | null>(null);
+  const activeSiteUrl = activeSite?.url ?? null;
+  const runningInTauri = isTauri();
 
-  async function navigate(url: string, options: NavigateOptions = {}): Promise<void> {
-    const { method = "GET", body, replace = false } = options;
-    const seq = ++requestSeqRef.current;
-    lastAttemptRef.current = { url, options };
-    setIsLoading(true);
-    setError(null);
-    try {
-      const response = await httpFetch(
-        url,
-        {
-          method,
-          // サイト別の設定ヘッダーを常に付与する。フォームPOSTの Content-Type は
-          // 送信内容と一致させる必要があるため、設定側の指定より優先する。
-          headers: {
-            ...siteRequestHeaders(activeSite),
-            ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
-          },
-          ...(body ? { body: body.toString() } : {}),
-        },
-        SITE_FETCH_TIMEOUT_MS,
-      );
-      if (seq !== requestSeqRef.current) return;
+  // 別ウィンドウの生成・座標追従・破棄。
+  useEffect(() => {
+    if (!activeSiteUrl || !runningInTauri) return;
+    const el = placeholderRef.current;
+    if (!el) return;
 
-      const contentType = response.headers.get("content-type");
-      if (!isHtmlContentType(contentType)) {
-        setError(
-          `このコンテンツはアプリ内では表示できません(${(contentType ?? "").split(";")[0]})`,
-        );
-        return;
-      }
+    let cancelled = false;
+    let ready = false;
+    let animationFrame: number | null = null;
 
-      const finalUrl = resolveFinalUrl(response, url);
-      const html = decodeHtmlBytes(await response.arrayBuffer(), contentType);
-      renderDocument(html, finalUrl);
+    navigationCountRef.current = 0;
+    setCurrentUrl(activeSiteUrl);
+    setCanGoBack(false);
+    setWebviewError(null);
+    setIsCreating(true);
 
-      if (!replace && currentUrlRef.current) {
-        historyRef.current.push(currentUrlRef.current);
-      }
-      currentUrlRef.current = finalUrl;
-      setCurrentUrl(finalUrl);
-      setCanGoBack(historyRef.current.length > 0);
-    } catch (err) {
-      if (seq !== requestSeqRef.current) return;
-      setError(
-        `ページを取得できませんでした: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      if (seq === requestSeqRef.current) setIsLoading(false);
-    }
-  }
-
-  // インターセプタ(iframe 内のイベント)から常に最新の navigate を呼ぶ
-  const navigateRef = useRef(navigate);
-  navigateRef.current = navigate;
-
-  /** 整形済み HTML を iframe(about:blank)へ書き込み、リンク・フォームを横取りする。 */
-  function renderDocument(rawHtml: string, pageUrl: string): void {
-    const doc = iframeRef.current?.contentDocument;
-    if (!doc) return;
-
-    const html = injectBase(stripScripts(rawHtml), pageUrl);
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    doc.addEventListener("click", (event) => {
-      const target = event.target as Element | null;
-      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!anchor) return;
-      const rawHref = anchor.getAttribute("href");
-      if (!rawHref) return;
-
-      // ページ内アンカーはその場でスクロール(再取得しない)
-      if (rawHref.startsWith("#")) {
-        event.preventDefault();
-        const id = decodeURIComponent(rawHref.slice(1));
-        (doc.getElementById(id) ?? doc.getElementsByName(id)[0])?.scrollIntoView();
-        return;
-      }
-
-      let resolved: URL;
-      try {
-        resolved = new URL(rawHref, pageUrl);
-      } catch {
-        event.preventDefault();
-        return;
-      }
-      // mailto: 等は無視。http(s) はすべて同じ経路(サーバサイド)で開く
-      event.preventDefault();
-      if (resolved.protocol === "http:" || resolved.protocol === "https:") {
-        void navigateRef.current(resolved.toString());
-      }
-    });
-
-    doc.addEventListener("submit", (event) => {
-      const form = event.target as HTMLFormElement | null;
-      if (!form) return;
-      event.preventDefault();
-
-      // form.action プロパティは action 属性が無いと about:blank を返すため、
-      // 属性値をページURL基準で解決する
-      const actionAttr = form.getAttribute("action");
-      let action: URL;
-      try {
-        action = actionAttr ? new URL(actionAttr, pageUrl) : new URL(pageUrl);
-      } catch {
-        return;
-      }
-      if (action.protocol !== "http:" && action.protocol !== "https:") return;
-
-      const params = new URLSearchParams();
-      new FormData(form).forEach((value, key) => {
-        if (typeof value === "string") params.append(key, value); // ファイルは非対応
+    function scheduleBoundsSync() {
+      if (!ready || animationFrame !== null) return;
+      animationFrame = requestAnimationFrame(() => {
+        animationFrame = null;
+        if (!el) return;
+        void updateExternalWebviewBounds(boundsOf(el)).catch(() => {});
       });
+    }
 
-      if ((form.getAttribute("method") ?? "get").toLowerCase() === "post") {
-        void navigateRef.current(action.toString(), { method: "POST", body: params });
-      } else {
-        action.search = params.toString();
-        void navigateRef.current(action.toString());
+    (async () => {
+      try {
+        await createExternalWebview(activeSiteUrl, boundsOf(el));
+        if (cancelled) {
+          void destroyExternalWebview().catch(() => {});
+          return;
+        }
+        ready = true;
+      } catch (err) {
+        if (!cancelled) setWebviewError(errorMessage(err));
+      } finally {
+        if (!cancelled) setIsCreating(false);
       }
+    })();
+
+    const observer = new ResizeObserver(scheduleBoundsSync);
+    observer.observe(el);
+    window.addEventListener("resize", scheduleBoundsSync);
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      window.removeEventListener("resize", scheduleBoundsSync);
+      if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+      void destroyExternalWebview().catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSiteUrl, runningInTauri, attempt]);
+
+  // Rust側からのナビゲーション通知(現在URL・「戻る」活性判定に使う)
+  useEffect(() => {
+    if (!runningInTauri) return;
+    let unlisten: UnlistenFn | undefined;
+    let cancelled = false;
+    void listen<string>(EXTERNAL_WEBVIEW_NAVIGATED_EVENT, (event) => {
+      setCurrentUrl(event.payload);
+      navigationCountRef.current += 1;
+      if (navigationCountRef.current > 1) setCanGoBack(true);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
     });
-  }
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [runningInTauri]);
 
   function goBack(): void {
-    const previous = historyRef.current.pop();
-    setCanGoBack(historyRef.current.length > 0);
-    if (previous) void navigate(previous, { replace: true });
+    void goBackExternalWebview().catch(() => {});
+  }
+
+  function goHome(): void {
+    if (!activeSite) return;
+    void navigateExternalWebview(activeSite.url).catch((err) => setWebviewError(errorMessage(err)));
   }
 
   function reload(): void {
-    const attempt = lastAttemptRef.current;
-    if (attempt) {
-      void navigate(attempt.url, { ...attempt.options, replace: true });
-    } else if (activeSite) {
-      void navigate(activeSite.url, { replace: true });
+    if (webviewError) {
+      setAttempt((n) => n + 1); // 生成自体が失敗している場合は作り直す
+      return;
     }
+    void reloadExternalWebview().catch((err) => setWebviewError(errorMessage(err)));
   }
 
   /** ランチャーへ戻る(閲覧状態は破棄する)。 */
   function backToList(): void {
-    requestSeqRef.current += 1; // 進行中の取得を無効化
-    historyRef.current = [];
-    currentUrlRef.current = null;
-    lastAttemptRef.current = null;
     setActiveSite(null);
     setCurrentUrl(null);
     setCanGoBack(false);
-    setError(null);
-    setIsLoading(false);
+    setWebviewError(null);
+    setIsCreating(false);
   }
 
-  // サイトを開いたら(=iframe がマウントされたら)読み込みを開始する
-  const activeSiteUrl = activeSite?.url ?? null;
-  useEffect(() => {
-    if (!activeSiteUrl) return;
-    historyRef.current = [];
-    currentUrlRef.current = null;
-    setCurrentUrl(null);
-    setCanGoBack(false);
-    void navigateRef.current(activeSiteUrl, { replace: true });
-  }, [activeSiteUrl]);
-
-  // 読み込みが長引いた場合の補足ヒント
-  useEffect(() => {
-    if (!isLoading) {
-      setShowSlowHint(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setShowSlowHint(true), 15_000);
-    return () => window.clearTimeout(timer);
-  }, [isLoading]);
-
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-50 text-slate-900 animate-page-in dark:bg-[#070b14] dark:text-slate-100">
+    // pb-7 はシステム状態フッター(h-7, z-[60])ぶんの余白。外部サイトは別ウィンドウ
+    // (常に最前面)のため、CSSのz-indexでは対抗できない。プレースホルダー(≒別
+    // ウィンドウの範囲)自体をフッターの高さぶん手前で止め、重ならないようにする。
+    <div className="fixed inset-0 z-50 flex flex-col bg-slate-50 pb-7 text-slate-900 animate-page-in dark:bg-[#070b14] dark:text-slate-100">
       {/* ヘッダー(設定ページと同じ構成: 閉じる + タイトル + ナビゲーション) */}
       <header className="relative z-10 flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white/70 px-6 py-4 backdrop-blur dark:border-cyan-400/10 dark:bg-slate-950/50">
         <div className="flex min-w-0 items-center gap-3">
@@ -303,19 +234,19 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
               {activeSite ? siteDisplayName(activeSite) : "外部サイト"}
             </h1>
           </div>
-          {activeSite && currentUrl && (
+          {activeSite && runningInTauri && currentUrl && (
             <span className="ml-2 hidden max-w-md truncate rounded-md border border-slate-300 px-2.5 py-1 font-mono text-xs text-slate-500 sm:inline-block dark:border-white/10 dark:text-slate-400">
               {currentUrl}
             </span>
           )}
         </div>
 
-        {activeSite && (
+        {activeSite && runningInTauri && (
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={goBack}
-              disabled={!canGoBack || isLoading}
+              disabled={!canGoBack || !!webviewError}
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:text-slate-300 dark:hover:border-cyan-400/50 dark:hover:text-cyan-400"
               aria-label="前のページへ戻る"
             >
@@ -323,8 +254,8 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
             </button>
             <button
               type="button"
-              onClick={() => void navigate(activeSite.url)}
-              disabled={isLoading}
+              onClick={goHome}
+              disabled={!!webviewError}
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:text-slate-300 dark:hover:border-cyan-400/50 dark:hover:text-cyan-400"
               aria-label="このサイトのトップへ"
             >
@@ -333,7 +264,6 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
             <button
               type="button"
               onClick={reload}
-              disabled={isLoading}
               className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:text-slate-300 dark:hover:border-cyan-400/50 dark:hover:text-cyan-400"
             >
               <RestartIcon className="h-4 w-4" />
@@ -350,6 +280,16 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
               </button>
             )}
           </div>
+        )}
+        {activeSite && !runningInTauri && sites.length > 1 && (
+          <button
+            type="button"
+            onClick={backToList}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 dark:border-white/10 dark:text-slate-300 dark:hover:border-cyan-400/50 dark:hover:text-cyan-400"
+          >
+            <GlobeIcon className="h-4 w-4" />
+            サイト一覧
+          </button>
         )}
       </header>
 
@@ -391,18 +331,41 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
               ))}
             </div>
           </div>
+        ) : !runningInTauri ? (
+          // 開発モード(bun run dev): Rust側が動かないため別ウィンドウ生成を無効化する
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <GlobeIcon className="h-10 w-10 text-slate-400 dark:text-slate-600" />
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              開発モード(bun run dev)では外部サイトの表示機能は無効です
+            </p>
+            <a
+              href={activeSite.url}
+              target="_blank"
+              rel="noreferrer"
+              className="font-mono text-xs text-cyan-600 underline underline-offset-2 dark:text-cyan-400"
+            >
+              {activeSite.url} を別タブで開く
+            </a>
+          </div>
         ) : (
           <>
-            {/* 取得済みHTMLの描画先(about:blank のまま保持し、document.write で流し込む) */}
-            <iframe
-              ref={iframeRef}
-              title={`外部サイト: ${siteDisplayName(activeSite)}`}
-              className="h-full w-full border-0 bg-white"
-            />
-            {error && (
+            {/* 位置・サイズの基準にするだけのプレースホルダー。実際の描画は
+                Rust側が生成する装飾なしの別ウィンドウが、この座標に重ねて行う。 */}
+            <div ref={placeholderRef} className="absolute inset-0 bg-transparent" />
+            {isCreating && !webviewError && (
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-50/90 backdrop-blur-sm dark:bg-[#070b14]/90">
+                <span className="h-8 w-8 animate-spin rounded-full border-2 border-cyan-400 border-t-transparent" />
+                <p className="font-mono text-xs uppercase tracking-wider text-cyan-600/80 dark:text-cyan-400/70">
+                  loading…
+                </p>
+              </div>
+            )}
+            {webviewError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-50 px-6 text-center dark:bg-[#070b14]">
                 <GlobeIcon className="h-10 w-10 text-rose-400" />
-                <p className="max-w-lg text-sm text-slate-600 dark:text-slate-300">{error}</p>
+                <p className="max-w-lg text-sm text-slate-600 dark:text-slate-300">
+                  ページを表示できませんでした: {webviewError}
+                </p>
                 <button
                   type="button"
                   onClick={reload}
@@ -411,19 +374,6 @@ export function ExternalSitePage({ onClose }: ExternalSitePageProps) {
                   <RestartIcon className="h-4 w-4" />
                   再試行
                 </button>
-              </div>
-            )}
-            {isLoading && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-50/90 backdrop-blur-sm dark:bg-[#070b14]/90">
-                <span className="h-8 w-8 animate-spin rounded-full border-2 border-cyan-400 border-t-transparent" />
-                <p className="font-mono text-xs uppercase tracking-wider text-cyan-600/80 dark:text-cyan-400/70">
-                  loading…
-                </p>
-                {showSlowHint && (
-                  <p className="max-w-md px-6 text-center text-xs leading-relaxed text-slate-400 dark:text-slate-500">
-                    読み込みに時間がかかっています。URL とネットワーク疎通を確認してください
-                  </p>
-                )}
               </div>
             )}
           </>

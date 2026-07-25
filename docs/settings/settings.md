@@ -94,7 +94,8 @@ Rust 側は不正値を安全な範囲にクランプし、未設定なら既定
 | attendanceEndpoint | 在室状況更新 API(POST) |
 | wsEndpoint | 在室状況の更新通知を受け取る Socket.IO サーバー(http/https) |
 | apiToken | Authorization ヘッダーへそのまま送る値(例: `Bearer xxx`) |
-| externalSites | 外部サイトの一覧(`{ name, url, headers }` の配列、最大12件)。`headers` はページ取得時に付与する任意の HTTP ヘッダー(`{ name, value }` の配列、サイトごとに最大8件。認証トークン等)で、ページ本体の取得とリンク・フォーム遷移に適用される(CSS・画像などのサブリソースはブラウザが直接読むため対象外)。トップ画面の地球儀ボタンからアプリ内のフルスクリーンページとして開く。複数登録すると一覧から選択、1件なら直接開く。iframe 直接読み込みではなく、**他の API と同じ通信経路(開発時=中継サーバ / 実機=Rust reqwest)で HTML を取得して描画**するため、X-Frame-Options 等の埋め込み拒否の影響を受けない。サイト側の JavaScript は実行しない(サーバーレンダリングのサイト向け)。旧設定 `portalUrl`(単一URL)は読み込み時に1件目として自動移行される → [ui/screens.md](../ui/screens.md) |
+| externalSites | 外部サイトの一覧(`{ name, url }` の配列、最大12件)。トップ画面の地球儀ボタンからアプリ内のフルスクリーンページとして開く。複数登録すると一覧から選択、1件なら直接開く。**装飾なしの別ウィンドウで対象URLを直接開く**ため、サイト側の JavaScript もそのまま動作する。一方、サイトごとの HTTP ヘッダー付与(認証トークン等)には対応しない(ネイティブのトップレベルナビゲーションには任意ヘッダーを付与する手段が無いため)。旧設定 `portalUrl`(単一URL)は読み込み時に1件目として自動移行される → [ui/screens.md](../ui/screens.md) |
+| externalSiteZoom | 外部サイトの表示ズーム倍率(0〜3、既定0)。0は自動(モニタ解像度から判定。→ [ui/screens.md](../ui/screens.md) のコンテンツズーム)。OSのHiDPI対応が正しく検出できない環境向けに、設定画面(API接続 →「外部サイトの表示倍率」)から固定値を手動指定できる |
 
 ### API ボディ(REQUEST BODY)
 
