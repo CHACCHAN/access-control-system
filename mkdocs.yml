@@ -1,0 +1,4 @@
+site_name: Access Control System 仕様書
+docs_dir: docs
+theme:
+  name: mkdocs
