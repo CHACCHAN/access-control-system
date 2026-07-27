@@ -4,7 +4,7 @@
 // fetch で、いずれも「設定画面に入力したエンドポイント」へ実際に通信する。
 import { httpFetch } from "@/shared/lib/httpClient";
 import { applyBodyTemplate } from "@/shared/lib/apiBodyTemplate";
-import { parseMembers, type Member } from "./model";
+import { DEFAULT_MEMBER_RESPONSE_TEMPLATE, parseMembers, type Member } from "./model";
 
 export type { AttendanceStatus, Member } from "./model";
 
@@ -12,6 +12,7 @@ export async function fetchMembers(
   getEndpoint: string,
   apiToken: string,
   signal?: AbortSignal,
+  responseTemplate: string = DEFAULT_MEMBER_RESPONSE_TEMPLATE,
 ): Promise<Member[]> {
   if (!getEndpoint) {
     throw new Error(
@@ -52,7 +53,7 @@ export async function fetchMembers(
       `メンバー一覧APIのJSONを解析できません: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  const members: Member[] = parseMembers(payload);
+  const members: Member[] = parseMembers(payload, responseTemplate);
   console.log(`[fetchMembers] ${members.length}件取得しました`);
   return members;
 }

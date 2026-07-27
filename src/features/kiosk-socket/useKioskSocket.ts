@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { isAttendanceStatus, type AttendanceStatus } from "@/entities/member/model";
+import { extractValues } from "@/shared/lib/apiResponseTemplate";
 import { httpFetch } from "@/shared/lib/httpClient";
 
 export type KioskSocketStatus = "connecting" | "connected" | "disconnected";
@@ -10,10 +11,11 @@ interface UseKioskSocketParams {
   endpoint: string;
   /** 受信する更新イベント名(既定 statusUpdated) */
   eventName: string;
-  /** ペイロード中のユーザー名フィールド名(既定 userName) */
-  userField: string;
-  /** ペイロード中の在室ステータスフィールド名(既定 newStatus) */
-  statusField: string;
+  /**
+   * ペイロードの読み取り方(JSONテンプレート)。受け取るJSONの形を書き、
+   * 読み取りたい位置へ {{username}} / {{status}} を置く。
+   */
+  payloadTemplate: string;
   /** 更新通知の内容をメンバー一覧へ反映する */
   onStatusUpdate: (username: string, status: AttendanceStatus) => void;
   /** ペイロードを解釈できなかったときの保険(一覧の再取得) */
@@ -105,8 +107,7 @@ function isSupportedUrl(value: string): boolean {
 export function useKioskSocket({
   endpoint,
   eventName,
-  userField,
-  statusField,
+  payloadTemplate,
   onStatusUpdate,
   onFallback,
 }: UseKioskSocketParams): UseKioskSocketResult {
@@ -173,16 +174,21 @@ export function useKioskSocket({
       console.info(`[kiosk-socket] ${eventName} 受信: ${JSON.stringify(payload)?.slice(0, 500)}`);
       // ペイロードの形はサーバー実装に依存する。読み取れた場合だけ即時反映し、
       // 読み取れない場合は取りこぼさないよう一覧を再取得する。
-      const record =
-        payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
-      const username = record?.[userField];
-      const nextStatus = record?.[statusField];
+      let username: unknown;
+      let nextStatus: unknown;
+      try {
+        const values = extractValues(payloadTemplate, payload);
+        username = values.username;
+        nextStatus = values.status;
+      } catch (err) {
+        console.error("[kiosk-socket] ペイロードのテンプレートが不正です:", err);
+      }
       if (typeof username === "string" && username !== "" && isAttendanceStatus(nextStatus)) {
         onStatusUpdateRef.current(username, nextStatus);
         return;
       }
       console.warn(
-        `[kiosk-socket] ペイロードから ${userField} / ${statusField} を読み取れないため一覧を再取得します`,
+        "[kiosk-socket] ペイロードから {{username}} / {{status}} を読み取れないため一覧を再取得します",
       );
       onFallbackRef.current();
     });
@@ -191,7 +197,7 @@ export function useKioskSocket({
       socket.removeAllListeners();
       socket.disconnect();
     };
-  }, [endpoint, eventName, userField, statusField]);
+  }, [endpoint, eventName, payloadTemplate]);
 
   return { status };
 }

@@ -22,6 +22,16 @@ export function MemberListPanel({ mode, setMode }: MemberListPanelProps) {
   const { members, isLoading, error, activeMember, selectMember } = useMembers();
   const { settings } = useSettings();
 
+  // フックはすべて早期returnより前で呼ぶこと(Rules of Hooks)。顔登録モードへの
+  // 切り替えでフックの実行数が変わると React が描画に失敗する。
+  const sortedMembers = useMemo(
+    () =>
+      [...members].sort(
+        (a, b) => ATTENDANCE_STATUSES.indexOf(a.status) - ATTENDANCE_STATUSES.indexOf(b.status),
+      ),
+    [members],
+  );
+
   // 顔登録中はメンバー一覧の位置に登録フォームを差し替える(右側のカメラは
   // 検出可視化を続けたまま、左で名前を選んで登録できるようにする)。
   if (mode === "register") {
@@ -30,14 +40,6 @@ export function MemberListPanel({ mode, setMode }: MemberListPanelProps) {
 
   const layout = settings.appearance.memberListLayout;
   const customBg = settings.appearance.memberPanelBg;
-
-  const sortedMembers = useMemo(
-    () =>
-      [...members].sort(
-        (a, b) => ATTENDANCE_STATUSES.indexOf(a.status) - ATTENDANCE_STATUSES.indexOf(b.status),
-      ),
-    [members],
-  );
 
   return (
     <section
@@ -90,6 +92,9 @@ export function MemberListPanel({ mode, setMode }: MemberListPanelProps) {
               isActive={member.username === activeMember?.username}
               onSelect={selectMember}
               variant={layout === "list" ? "row" : "card"}
+              style={settings.appearance.memberCardStyle}
+              slots={settings.memberCardSlots}
+              roundIcon={settings.appearance.memberCardRoundIcon}
             />
           ))}
 

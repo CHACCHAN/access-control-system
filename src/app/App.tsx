@@ -79,8 +79,7 @@ function MainScreen() {
   useKioskSocket({
     endpoint: settings.wsEndpoint,
     eventName: settings.socketEventName,
-    userField: settings.socketUserField,
-    statusField: settings.socketStatusField,
+    payloadTemplate: settings.socketPayloadTemplate,
     onStatusUpdate: applyRemoteStatus,
     onFallback: refetch,
   });

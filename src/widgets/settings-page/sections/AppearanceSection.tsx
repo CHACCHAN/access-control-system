@@ -4,10 +4,11 @@ import {
   type AppSettings,
   type AppearanceSettings,
   type BackgroundPattern,
+  type MemberCardStyle,
   type MemberListLayout,
 } from "@/shared/hooks/useSettings";
 import { PaletteIcon } from "@/shared/ui/icons";
-import { Field, SectionHeader, SettingsCard } from "../fields";
+import { Field, SectionHeader, SettingsCard, ToggleField } from "../fields";
 
 interface SectionProps {
   draft: AppSettings;
@@ -38,6 +39,47 @@ const LAYOUT_OPTIONS: { value: MemberListLayout; label: string; hint: string }[]
   { value: "grid", label: "グリッド", hint: "2列のカード(既定)" },
   { value: "compact", label: "コンパクト", hint: "3列の小さめカード" },
   { value: "list", label: "リスト", hint: "1列の横長リスト" },
+];
+
+// カード1枚の見た目。previewClass は設定画面の見本表示用で、実際の適用は
+// MemberCard.tsx の CARD_STYLE_CLASS が行う(両方を変えること)。
+const CARD_STYLE_OPTIONS: {
+  value: MemberCardStyle;
+  label: string;
+  hint: string;
+  previewClass: string;
+}[] = [
+  {
+    value: "status",
+    label: "ステータス色",
+    hint: "在室状況で色が変わる(既定)",
+    previewClass:
+      "border-emerald-400/40 bg-linear-to-br from-emerald-500/20 via-emerald-500/5 to-white/60 dark:border-emerald-400/30 dark:from-emerald-500/25 dark:to-slate-900/60",
+  },
+  {
+    value: "solid",
+    label: "ソリッド",
+    hint: "単色の塗り",
+    previewClass: "border-transparent bg-slate-100 dark:bg-slate-800/70",
+  },
+  {
+    value: "outline",
+    label: "アウトライン",
+    hint: "枠線のみ",
+    previewClass: "border-slate-300 bg-transparent dark:border-white/15",
+  },
+  {
+    value: "minimal",
+    label: "ミニマル",
+    hint: "枠線も塗りもなし",
+    previewClass: "border-transparent bg-transparent",
+  },
+  {
+    value: "glass",
+    label: "グラス",
+    hint: "すりガラス風",
+    previewClass: "border-white/40 bg-white/50 backdrop-blur-md dark:border-white/10 dark:bg-white/5",
+  },
 ];
 
 const PANEL_BG_FIELDS: {
@@ -181,6 +223,64 @@ export function AppearanceSection({ draft, setDraft }: SectionProps) {
             })}
           </div>
         </div>
+
+        <div>
+          <p className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+            メンバーカードのデザイン
+          </p>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+            カード1枚の見た目です(並べ方とは独立)。カードに何を表示するかは 設定 →
+            APIボディ →「メンバーカードの表示項目」で変えられます
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {CARD_STYLE_OPTIONS.map(({ value, label, hint, previewClass }) => {
+              const active = draft.appearance.memberCardStyle === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setAppearance("memberCardStyle", value)}
+                  className={`overflow-hidden rounded-lg border text-xs font-medium transition ${
+                    active
+                      ? "border-cyan-500/60 text-cyan-700 ring-1 ring-cyan-500/40 dark:border-cyan-400/50 dark:text-cyan-300"
+                      : "border-slate-300 text-slate-600 hover:border-slate-400 dark:border-white/10 dark:text-slate-300 dark:hover:border-white/25"
+                  }`}
+                >
+                  {/* カードの見本(アイコン + 2行のテキストという実物と同じ構成) */}
+                  <span className="flex h-16 w-full items-center justify-center bg-slate-50 p-2 dark:bg-[#070b14]">
+                    <span
+                      className={`flex w-full items-center gap-1.5 rounded-md border p-1.5 ${previewClass}`}
+                    >
+                      <span
+                        className={`h-5 w-5 shrink-0 bg-linear-to-br from-cyan-500 to-indigo-500 ${
+                          draft.appearance.memberCardRoundIcon ? "rounded-full" : "rounded"
+                        }`}
+                      />
+                      <span className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className="block h-1.5 w-3/4 rounded-full bg-slate-400/60 dark:bg-white/25" />
+                        <span className="block h-1 w-1/2 rounded-full bg-slate-400/40 dark:bg-white/15" />
+                      </span>
+                    </span>
+                  </span>
+                  <span className="block border-t border-inherit px-1 py-1.5 text-center">
+                    <span className="block">{label}</span>
+                    <span className="block text-[10px] text-slate-400 dark:text-slate-500">
+                      {hint}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <ToggleField
+          label="アイコンを丸くする"
+          hint="メンバーカードのアイコン(画像・先頭1文字)を円形にします"
+          checked={draft.appearance.memberCardRoundIcon}
+          onChange={(checked) => setAppearance("memberCardRoundIcon", checked)}
+        />
 
         {PANEL_BG_FIELDS.map(({ key, label, hint }) => (
           <Field key={key} label={label} htmlFor={`appearance-${key}`} hint={hint}>

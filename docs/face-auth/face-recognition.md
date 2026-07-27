@@ -13,7 +13,8 @@
 
 ```mermaid
 flowchart TD
-  frame["SharedFrame から最新フレーム取得<br>(3秒より古ければエラー)"] --> det["顔検出 SCRFD(det_10g)"]
+  frame["SharedFrame から最新フレーム取得<br>(3秒より古ければエラー)"] --> roi["判定エリアで切り出し<br>(detection.faceRegion / 既定は全体)"]
+  roi --> det["顔検出 SCRFD(det_10g)"]
   det -- "顔なし" --> clear["オーバーレイ消去・未検出で返す"]
   det -- "最高スコアの顔" --> gate{"顔幅比率 ≥ minFaceWidthRatio ?"}
   gate -- "No" --> bboxonly["bbox のみ返す(照合スキップ)"]
@@ -42,6 +43,24 @@ flowchart TD
      誤認識防止のため「該当者なし」
 
 閾値・比率は設定(パフォーマンス設定)で調整可能。→ [settings/settings.md](../settings/settings.md)
+
+## 判定エリア(ROI)
+
+設定(認識 → 顔認証の判定エリア、`detection.faceRegion`)で、フレームのうち
+**推論の対象にする範囲**を絞れる。背景を通る人や隣の席の写り込みによる誤検出を、
+カメラの画角を変えずに抑えるための仕組み。
+
+- 切り出しは推論の直前のみ。**フロントへ配信する映像はフレーム全体のまま**で、
+  画面の見え方は変わらない(`RoiFrame` → `RgbBuf::crop`)。
+- 検出結果(bbox・106点ランドマーク・手の骨格)は切り出し座標で返るため、
+  `RoiFrame::to_full_bbox` / `to_full_points` で**全フレーム座標へ戻してから**
+  オーバーレイと戻り値に載せる。したがって顔枠は従来どおり正しい位置に描かれる。
+- `frame_width` / `frame_height` は切り出し後ではなく**元フレームの寸法**を返す
+  (フロントは全体映像に対して bbox を配置するため)。
+- 顔幅比率(`minFaceWidthRatio`)も**元フレームの幅**に対して評価する。切り出し後の
+  幅で割ると、領域を絞るほどしきい値の意味が変わってしまうため。
+- 顔登録(`capture_face_embedding`)と消灯中の人感復帰(wake watch)にも同じ
+  領域を適用する → [settings/settings.md](../settings/settings.md)。
 
 ## レスポンス(`FaceAuthResult`)
 

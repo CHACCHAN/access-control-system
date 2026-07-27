@@ -93,6 +93,27 @@ impl RgbBuf {
         }
         out
     }
+
+    /// 指定した矩形(ピクセル単位)を切り出した新しいバッファを返す。
+    /// 判定領域(ROI)を絞って推論するために使う。範囲はバッファ内へクランプし、
+    /// 幅・高さが 0 にならないよう最低 1px を確保する。
+    pub fn crop(&self, x: usize, y: usize, width: usize, height: usize) -> RgbBuf {
+        let x = x.min(self.width.saturating_sub(1));
+        let y = y.min(self.height.saturating_sub(1));
+        let width = width.clamp(1, self.width - x);
+        let height = height.clamp(1, self.height - y);
+
+        let mut out = Vec::with_capacity(width * height * 3);
+        for row in 0..height {
+            let start = ((y + row) * self.width + x) * 3;
+            out.extend_from_slice(&self.data[start..start + width * 3]);
+        }
+        RgbBuf {
+            width,
+            height,
+            data: out.into(),
+        }
+    }
 }
 
 /// RGB バッファ(生スライス)への簡易描画。検出結果(顔枠・ランドマーク・

@@ -222,6 +222,73 @@ fn latest_frame(shared: &SharedFrame) -> Result<RgbBuf, String> {
     })
 }
 
+/// 判定領域(ROI)で切り出した推論用フレームと、検出座標を元のフレーム座標へ
+/// 戻すための情報。
+///
+/// **フロントへ配信する映像はトリミングしない**(camera_capture が持つ生フレーム
+/// をそのまま使う)。ここで切り出すのは推論の入力だけで、検出結果は
+/// `to_full_*` で全フレーム座標へ戻してからオーバーレイ・戻り値に載せる。
+struct RoiFrame {
+    /// 推論へ渡すトリミング後のバッファ
+    frame: RgbBuf,
+    /// トリミング開始位置(全フレーム座標)
+    offset_x: f32,
+    offset_y: f32,
+    /// 元フレームの寸法(戻り値・顔サイズ比率の基準に使う)
+    full_width: usize,
+    full_height: usize,
+}
+
+impl RoiFrame {
+    /// 領域で切り出す。全面指定なら余計なコピーを避けてそのまま使う。
+    fn new(frame: RgbBuf, region: crate::settings::DetectionRegion) -> Self {
+        let full_width = frame.width;
+        let full_height = frame.height;
+        if region.is_full() {
+            return Self {
+                frame,
+                offset_x: 0.0,
+                offset_y: 0.0,
+                full_width,
+                full_height,
+            };
+        }
+
+        let x = (region.left * full_width as f32).round().max(0.0) as usize;
+        let y = (region.top * full_height as f32).round().max(0.0) as usize;
+        let width = ((region.right - region.left) * full_width as f32).round().max(1.0) as usize;
+        let height = ((region.bottom - region.top) * full_height as f32)
+            .round()
+            .max(1.0) as usize;
+        let cropped = frame.crop(x, y, width, height);
+        Self {
+            frame: cropped,
+            offset_x: x as f32,
+            offset_y: y as f32,
+            full_width,
+            full_height,
+        }
+    }
+
+    /// トリミング座標の矩形 [x0,y0,x1,y1] を全フレーム座標へ戻す。
+    fn to_full_bbox(&self, bbox: [f32; 4]) -> [f32; 4] {
+        [
+            bbox[0] + self.offset_x,
+            bbox[1] + self.offset_y,
+            bbox[2] + self.offset_x,
+            bbox[3] + self.offset_y,
+        ]
+    }
+
+    /// トリミング座標の点列を全フレーム座標へ戻す。
+    fn to_full_points(&self, points: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        points
+            .iter()
+            .map(|p| [p[0] + self.offset_x, p[1] + self.offset_y])
+            .collect()
+    }
+}
+
 /// 起動時(ブートチェック)にモデルをロードして推論基盤を初期化する。
 /// 重い処理のためブロッキングスレッドで実行する。
 #[tauri::command]
@@ -318,7 +385,12 @@ pub async fn recognize_face(
             .filter(|v| v.is_finite())
             .unwrap_or(perf.min_face_width_ratio)
             .clamp(perf.min_face_width_ratio, 0.9);
-        let frame = latest_frame(&shared)?;
+        // 判定領域で切り出してから推論する(フロントへ渡す映像は全体のまま)
+        let roi = RoiFrame::new(
+            latest_frame(&shared)?,
+            crate::settings::load_detection(&app).face_region,
+        );
+        let frame = &roi.frame;
         let total_started = Instant::now();
 
         let _inference_guard = state
@@ -338,14 +410,15 @@ pub async fn recognize_face(
             face_detected: false,
             bbox: None,
             det_score: 0.0,
-            frame_width: frame.width as u32,
-            frame_height: frame.height as u32,
+            // フロントは全体フレームを表示するため、寸法は元のまま返す
+            frame_width: roi.full_width as u32,
+            frame_height: roi.full_height as u32,
             recognized: false,
             user_id: None,
             confidence: 0.0,
         };
 
-        let detections = engine.detect(&frame)?;
+        let detections = engine.detect(frame)?;
         // best の借用をここで終わらせ、以降 engine を可変で使えるようにする
         let Some((best_bbox, best_kps, best_score)) =
             detections.first().map(|d| (d.bbox, d.kps, d.score))
@@ -356,14 +429,19 @@ pub async fn recognize_face(
         };
         result.face_detected = true;
         result.det_score = best_score;
+        // 戻り値・オーバーレイは全フレーム座標(フロントが表示する映像の座標系)
+        let full_bbox = roi.to_full_bbox(best_bbox);
         result.bbox = Some([
-            best_bbox[0],
-            best_bbox[1],
-            best_bbox[2] - best_bbox[0],
-            best_bbox[3] - best_bbox[1],
+            full_bbox[0],
+            full_bbox[1],
+            full_bbox[2] - full_bbox[0],
+            full_bbox[3] - full_bbox[1],
         ]);
 
-        let face_width_ratio = (best_bbox[2] - best_bbox[0]) / frame.width as f32;
+        // 顔サイズ比率は「表示している映像の幅」に対する割合として扱う。
+        // トリミング後の幅を使うと、領域を絞るほど minFaceWidthRatio の意味が
+        // 変わってしまい、既存の設定値が効かなくなる。
+        let face_width_ratio = (best_bbox[2] - best_bbox[0]) / roi.full_width as f32;
         // 確認カード中は顔の有無だけ、遠い顔はbboxだけで十分。登録画面では
         // match_faces=false/include_landmarks=true として可視化を維持する。
         let should_match = match_faces && face_width_ratio >= match_face_width_ratio;
@@ -372,10 +450,9 @@ pub async fn recognize_face(
         } else {
             include_landmarks
         };
+        // ランドマーク・embedding はトリミング座標のまま扱い、描画直前に戻す
         let landmarks = if should_refine {
-            engine
-                .landmarks_106(&frame, &best_bbox)?
-                .unwrap_or_default()
+            engine.landmarks_106(frame, &best_bbox)?.unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -390,7 +467,7 @@ pub async fn recognize_face(
             if has_enrolled {
                 // 106点からアライメント5点を導出(失敗時は SCRFD の5点)
                 let kps = align_kps_from_106(&landmarks, &best_bbox).unwrap_or(best_kps);
-                let embedding = engine.embed(&frame, &kps)?;
+                let embedding = engine.embed(frame, &kps)?;
 
                 // 一覧は読み取りロック下で参照し、推論ごとの全embedding cloneを避ける。
                 let enrolled = state
@@ -442,8 +519,8 @@ pub async fn recognize_face(
         // 常に false になり、本人特定済みなのに枠が緑→シアンへ戻ってしまう。
         // フロントが「特定済み」を明示した場合は緑の枠を維持する。
         overlay.set_face(FaceOverlay {
-            bbox: best_bbox,
-            landmarks,
+            bbox: full_bbox,
+            landmarks: roi.to_full_points(&landmarks),
             recognized: result.recognized || options.overlay_recognized.unwrap_or(false),
         });
 
@@ -473,7 +550,12 @@ pub async fn capture_face_embedding(
     tauri::async_runtime::spawn_blocking(move || {
         state.ensure_face_loaded(&app)?;
         let perf = crate::settings::load_perf(&app);
-        let frame = latest_frame(&shared)?;
+        // 登録も認証と同じ判定領域を使う(登録できたのに認証されない、を防ぐ)
+        let roi = RoiFrame::new(
+            latest_frame(&shared)?,
+            crate::settings::load_detection(&app).face_region,
+        );
+        let frame = &roi.frame;
 
         let _inference_guard = state
             .0
@@ -488,20 +570,18 @@ pub async fn capture_face_embedding(
             .map_err(|_| "内部状態のロックに失敗しました")?;
         let engine = engine_guard.as_mut().ok_or("顔認証モデルが未ロードです")?;
 
-        let detections = engine.detect(&frame)?;
+        let detections = engine.detect(frame)?;
         let best = detections
             .first()
             .ok_or("顔が検出できませんでした。カメラに正面を向けてください")?;
 
-        let face_width_ratio = (best.bbox[2] - best.bbox[0]) / frame.width as f32;
+        let face_width_ratio = (best.bbox[2] - best.bbox[0]) / roi.full_width as f32;
         if face_width_ratio < perf.min_face_width_ratio {
             return Err("顔が小さすぎます。もう少しカメラに近づいてください".to_string());
         }
 
-        let kps = engine
-            .refine_keypoints(&frame, &best.bbox)?
-            .unwrap_or(best.kps);
-        let embedding = engine.embed(&frame, &kps)?;
+        let kps = engine.refine_keypoints(frame, &best.bbox)?.unwrap_or(best.kps);
+        let embedding = engine.embed(frame, &kps)?;
         Ok(FaceEmbeddingResult {
             embedding,
             det_score: best.score,
@@ -562,7 +642,11 @@ pub async fn detect_gesture(
 
     let (hand, total_ms) = tauri::async_runtime::spawn_blocking(move || {
         state.ensure_gesture_loaded(&app)?;
-        let frame = latest_frame(&shared)?;
+        // 判定領域で切り出してから推論する(フロントへ渡す映像は全体のまま)
+        let roi = RoiFrame::new(
+            latest_frame(&shared)?,
+            crate::settings::load_detection(&app).gesture_region,
+        );
         let started = Instant::now();
 
         let _inference_guard = state
@@ -579,7 +663,12 @@ pub async fn detect_gesture(
         let engine = engine_guard
             .as_mut()
             .ok_or("ジェスチャー認識モデルが未ロードです")?;
-        let hand = engine.detect(&frame)?;
+        // 検出座標はトリミング座標で返るため、オーバーレイ用に全フレーム座標へ戻す
+        let hand = engine.detect(&roi.frame)?.map(|mut hand| {
+            hand.palm_bbox = roi.to_full_bbox(hand.palm_bbox);
+            hand.points_frame = roi.to_full_points(&hand.points_frame);
+            hand
+        });
         Ok::<_, String>((hand, started.elapsed().as_millis()))
     })
     .await
@@ -681,6 +770,8 @@ pub fn start_wake_watch(
                 let Ok(frame) = latest_frame(&shared) else {
                     continue;
                 };
+                // 顔認証と同じ判定領域で見る(領域外の通行人で点灯させない)
+                let roi = RoiFrame::new(frame, crate::settings::load_detection(&app).face_region);
                 let Ok(_inference_guard) = state.0.inference.lock() else {
                     continue;
                 };
@@ -690,13 +781,13 @@ pub fn start_wake_watch(
                 let Some(engine) = guard.as_mut() else {
                     continue;
                 };
-                let Ok(detections) = engine.detect(&frame) else {
+                let Ok(detections) = engine.detect(&roi.frame) else {
                     continue;
                 };
                 let Some(best) = detections.first() else {
                     continue;
                 };
-                (best.bbox[2] - best.bbox[0]) / frame.width as f32
+                (best.bbox[2] - best.bbox[0]) / roi.full_width as f32
             };
 
             eprintln!(

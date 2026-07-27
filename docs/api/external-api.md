@@ -19,10 +19,21 @@ interface Member {
   username: string;
   name: string;
   status: "在室" | "外出" | "帰宅";
+  iconUrl?: string;       // アイコン画像URL(省略時は名前の先頭1文字を表示)
   descriptor?: number[];  // 顔特徴ベクトル(512次元、未登録なら省略)
 }
 ```
 
+- **応答の読み取り方は設定(APIボディ →「メンバー取得 (GET) の応答」、
+  `memberResponseTemplate`)で変えられる**ため、上記は既定のテンプレートに対応する形。
+  受け取る JSON と同じ形を書き、読み取りたい位置へ `{{username}}` などを置く
+  (POST のボディテンプレートと同じ書き方で、向きが逆)。配列を要素1件分だけ
+  書くと、その位置が一覧本体になるため入れ子の応答にも対応できる
+  → [settings/settings.md](../settings/settings.md)。
+  ただし `status` の**値**は `在室` / `外出` / `帰宅` のいずれかである必要がある
+  (位置は変えられるが、値の読み替えには対応しない)。
+- `iconUrl` は `http` / `https` / `data:image` のみ表示に使う。それ以外の
+  スキームや読み込み失敗時は先頭1文字の表示へ戻す(一覧全体は読める)。
 - 起動時(ブートチェックの「サーバー接続」)と、メイン画面表示時、
   Socket.IO の更新通知を解釈できなかった場合、および手動更新時に取得する。
 
@@ -59,8 +70,9 @@ interface Member {
 - `{wsEndpoint}`(Socket.IO サーバーの URL。例 `https://example.com`)へ
   socket.io-client で接続し、`{socketEventName}`(既定 `statusUpdated`)
   イベントを購読する。
-- 受信ペイロードから `{socketUserField}`(既定 `userName`)と
-  `{socketStatusField}`(既定 `newStatus`)を読み取り、**該当メンバーの
+- 受信ペイロードから `socketPayloadTemplate`(既定
+  `{"userName": "{{username}}", "newStatus": "{{status}}"}`)で
+  `{{username}}` / `{{status}}` を読み取り、**該当メンバーの
   ステータスだけを一覧へ即時反映**する(再取得しないので通信が軽い)。
 
 ```json

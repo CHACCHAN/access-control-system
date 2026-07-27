@@ -403,3 +403,27 @@ export function GestureThumbsDownIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+/**
+ * 認識セクション用。判定領域(ビューファインダーの四隅)の中で人物を捉える、
+ * という「範囲を絞って認識する」意味を表す。
+ */
+export function ScanAreaIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className}>
+      <path
+        d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="10.5" r="2.2" stroke="currentColor" strokeWidth="1.7" />
+      <path
+        d="M8.4 16.5a3.8 3.8 0 0 1 7.2 0"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

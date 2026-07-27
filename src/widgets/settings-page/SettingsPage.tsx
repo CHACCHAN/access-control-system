@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useAppVersion } from "@/shared/hooks/useAppVersion";
-import { useSettings, type AppSettings } from "@/shared/hooks/useSettings";
+import {
+  REQUIRED_MEMBER_PLACEHOLDERS,
+  REQUIRED_SOCKET_PLACEHOLDERS,
+  useSettings,
+  type AppSettings,
+} from "@/shared/hooks/useSettings";
 import { isValidJsonTemplate } from "@/shared/lib/apiBodyTemplate";
+import { validateResponseTemplate } from "@/shared/lib/apiResponseTemplate";
 import { applyAccentAttribute } from "@/shared/theme/ThemeContext";
 import { playUiSound } from "@/shared/lib/uiSound";
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
@@ -12,7 +18,7 @@ import {
   BracesIcon,
   CheckIcon,
   GaugeIcon,
-  HandIcon,
+  ScanAreaIcon,
   LinkIcon,
   PaletteIcon,
   ServerIcon,
@@ -25,7 +31,7 @@ import { AppearanceSection } from "./sections/AppearanceSection";
 import { PerformanceSection } from "./sections/PerformanceSection";
 import { ConnectionSection } from "./sections/ConnectionSection";
 import { ApiBodySection } from "./sections/ApiBodySection";
-import { GestureSection } from "./sections/GestureSection";
+import { RecognitionSection } from "./sections/RecognitionSection";
 import { LogsSection } from "./sections/LogsSection";
 import { SystemSection } from "./sections/SystemSection";
 
@@ -39,7 +45,7 @@ type SectionId =
   | "performance"
   | "connection"
   | "apibody"
-  | "gesture"
+  | "recognition"
   | "logs"
   | "system";
 
@@ -53,7 +59,7 @@ const SECTIONS: { id: SectionId; label: string; en: string; icon: IconType }[] =
   { id: "performance", label: "パフォーマンス", en: "PERFORMANCE", icon: GaugeIcon },
   { id: "connection", label: "API接続", en: "CONNECTION", icon: LinkIcon },
   { id: "apibody", label: "APIボディ", en: "REQUEST BODY", icon: BracesIcon },
-  { id: "gesture", label: "ジェスチャー", en: "GESTURE", icon: HandIcon },
+  { id: "recognition", label: "認識", en: "RECOGNITION", icon: ScanAreaIcon },
   { id: "logs", label: "ログ", en: "LOGS", icon: TerminalIcon },
   { id: "system", label: "システム", en: "SYSTEM", icon: ServerIcon },
 ];
@@ -77,6 +83,23 @@ function validateSettings(settings: AppSettings): ValidationError | null {
       section: "apibody",
       message: `${invalid.join("・")}のAPIボディが正しいJSONではありません`,
     };
+  }
+
+  // 受信側テンプレート。読み取れないと一覧・更新通知が機能しないため保存前に止める。
+  const memberError = validateResponseTemplate(
+    settings.memberResponseTemplate,
+    REQUIRED_MEMBER_PLACEHOLDERS,
+    { requireList: true },
+  );
+  if (memberError) {
+    return { section: "apibody", message: `メンバー取得 (GET) の応答: ${memberError}` };
+  }
+  const socketError = validateResponseTemplate(
+    settings.socketPayloadTemplate,
+    REQUIRED_SOCKET_PLACEHOLDERS,
+  );
+  if (socketError) {
+    return { section: "apibody", message: `Socket.IO のペイロード: ${socketError}` };
   }
 
   const connectionError = (message: string): ValidationError => ({
@@ -386,8 +409,8 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
             {activeSection === "apibody" && (
               <ApiBodySection draft={draft} setDraft={setDraft} />
             )}
-            {activeSection === "gesture" && (
-              <GestureSection draft={draft} setDraft={setDraft} />
+            {activeSection === "recognition" && (
+              <RecognitionSection draft={draft} setDraft={setDraft} />
             )}
             {activeSection === "logs" && <LogsSection />}
             {activeSection === "system" && <SystemSection />}

@@ -21,9 +21,20 @@
 案内 UI は共通コンポーネント `features/gesture/GestureGuide`(割り当て済みの
 ジェスチャーのみ表示・検出中はハイライト)。
 
+## 判定エリア(ROI)
+
+設定(認識 → ジェスチャーの判定エリア、`detection.gestureRegion`)で、手を読み取る
+範囲を絞れる。顔認証とは**別の領域**を指定できるため、顔より広め・低めに取って
+手を上げやすくする、といった調整ができる。
+
+推論の直前にフレームを切り出すだけで、**フロントへ渡す映像は全体のまま**。
+検出した手の骨格は全フレーム座標へ戻してから焼き込むため、描画位置はずれない
+→ [face-auth/face-recognition.md](../face-auth/face-recognition.md) の判定エリア。
+
 ## 認識パイプライン(Rust 側 / `detect_gesture`)
 
-1. `SharedFrame` から最新フレームを取得(3秒より古ければエラー)。
+1. `SharedFrame` から最新フレームを取得(3秒より古ければエラー)し、
+   判定エリア(`detection.gestureRegion`)で切り出す。
 2. **手のひら検出** — palm_detection_mediapipe(OpenCV Zoo 変換版)。
 3. **手指ランドマーク推定** — handpose_estimation_mediapipe。
 4. 指の屈伸状態からジェスチャーを分類:

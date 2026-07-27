@@ -10,6 +10,23 @@ import {
 import { createElement } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { load, type Store } from "@tauri-apps/plugin-store";
+import {
+  DEFAULT_MEMBER_RESPONSE_TEMPLATE,
+  REQUIRED_MEMBER_PLACEHOLDERS,
+} from "@/entities/member/model";
+
+export { DEFAULT_MEMBER_RESPONSE_TEMPLATE, REQUIRED_MEMBER_PLACEHOLDERS };
+
+// Socket.IO の更新通知(ペイロード)の読み取り方。メンバー取得と同じく、
+// 受け取る JSON の形を書いて、読み取りたい位置へ {{key}} を置く。
+export const DEFAULT_SOCKET_PAYLOAD_TEMPLATE = JSON.stringify(
+  { userName: "{{username}}", newStatus: "{{status}}" },
+  null,
+  2,
+);
+
+/** Socket.IO のペイロードテンプレートに必ず必要なプレースホルダー */
+export const REQUIRED_SOCKET_PLACEHOLDERS = ["username", "status"];
 
 export type Theme = "light" | "dark";
 
@@ -26,6 +43,81 @@ export const DEFAULT_ATTENDANCE_BODY_TEMPLATE = JSON.stringify(
   null,
   2,
 );
+
+// 顔認証・ジェスチャーの判定領域(ROI)。カメラフレームのうち、この範囲だけを
+// 切り出して推論する。設置環境で背景に人が通る・別の机が写り込むといった
+// 誤検出を、画角そのものを変えずに抑えるための設定。
+//
+// 値はフレーム全体に対する 0〜1 の割合(左上原点)。**フロントへ渡す映像は
+// 従来どおりフレーム全体**で、絞られるのは推論の対象範囲だけ。
+// Rust側(src-tauri/src/settings.rs)も同じ settings.json を読むため、
+// キー名と既定値は合わせること。
+export interface DetectionRegion {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 全面(絞り込みなし)。既定値であり、従来と同じ挙動になる。 */
+export const FULL_DETECTION_REGION: DetectionRegion = {
+  left: 0,
+  top: 0,
+  right: 1,
+  bottom: 1,
+};
+
+/** 領域が狭すぎると推論が成立しないため、幅・高さの下限を設ける */
+export const MIN_REGION_SIZE = 0.1;
+
+export interface DetectionSettings {
+  /** 顔認証(検出・照合・顔登録・人感復帰)の判定領域 */
+  faceRegion: DetectionRegion;
+  /** ジェスチャー認識の判定領域 */
+  gestureRegion: DetectionRegion;
+}
+
+export const DEFAULT_DETECTION: DetectionSettings = {
+  faceRegion: FULL_DETECTION_REGION,
+  gestureRegion: FULL_DETECTION_REGION,
+};
+
+/**
+ * 判定領域を 0〜1 に収め、left<right / top<bottom と最小サイズを保証する。
+ * 不正値は既定(全面)へフォールバックし、推論が止まらないようにする。
+ */
+export function clampDetectionRegion(value: unknown): DetectionRegion {
+  const stored = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const read = (key: keyof DetectionRegion): number => {
+    const raw = stored[key];
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return FULL_DETECTION_REGION[key];
+    return Math.min(1, Math.max(0, raw));
+  };
+
+  let left = read("left");
+  let right = read("right");
+  let top = read("top");
+  let bottom = read("bottom");
+
+  // 反転して保存されていた場合は入れ替えて救済する
+  if (left > right) [left, right] = [right, left];
+  if (top > bottom) [top, bottom] = [bottom, top];
+  // 潰れた領域は推論できないため、右端・下端を押し広げて最小サイズを確保する
+  if (right - left < MIN_REGION_SIZE) {
+    left = Math.min(left, 1 - MIN_REGION_SIZE);
+    right = left + MIN_REGION_SIZE;
+  }
+  if (bottom - top < MIN_REGION_SIZE) {
+    top = Math.min(top, 1 - MIN_REGION_SIZE);
+    bottom = top + MIN_REGION_SIZE;
+  }
+  return { left, top, right, bottom };
+}
+
+/** 領域が全面(絞り込みなし)かどうか */
+export function isFullRegion(region: DetectionRegion): boolean {
+  return region.left === 0 && region.top === 0 && region.right === 1 && region.bottom === 1;
+}
 
 // ジェスチャー(グー/チョキ/パー)に割り当てる在室ステータス。
 // 空文字は「割り当てなし(そのジェスチャーでは更新しない)」。
@@ -132,6 +224,17 @@ export type BackgroundPattern =
   | "none";
 export type MemberListLayout = "grid" | "compact" | "list";
 
+// メンバーカード単体の見た目。一覧の「並べ方」(memberListLayout)とは独立で、
+// カード1枚のスタイルだけを切り替える。実際のクラスは MemberCard.tsx が持つ。
+export type MemberCardStyle = "status" | "solid" | "outline" | "minimal" | "glass";
+export const MEMBER_CARD_STYLES: MemberCardStyle[] = [
+  "status",
+  "solid",
+  "outline",
+  "minimal",
+  "glass",
+];
+
 // 背景パターン → 装飾クラス(App.css)の対応。
 // 静的パターン(grid/dots/diagonal)はトップ画面全体に敷き、
 // アニメーション付き(circuit/signal)は右側(顔認証パネル)の背景にのみ描画する。
@@ -155,6 +258,10 @@ export interface AppearanceSettings {
   backgroundPattern: BackgroundPattern;
   /** メンバー一覧の並べ方(グリッド/3列コンパクト/1列リスト) */
   memberListLayout: MemberListLayout;
+  /** メンバーカード1枚の見た目(並べ方とは独立) */
+  memberCardStyle: MemberCardStyle;
+  /** メンバーカードのアイコンを丸くするか(false は角丸の四角) */
+  memberCardRoundIcon: boolean;
   /** トップ画面左(メンバー一覧)の背景色。空文字は既定のまま */
   memberPanelBg: string;
   /** トップ画面右(顔認証)の背景色。空文字は既定のまま */
@@ -167,9 +274,32 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   accentColor: "cyan",
   backgroundPattern: "grid",
   memberListLayout: "grid",
+  memberCardStyle: "status",
+  memberCardRoundIcon: false,
   memberPanelBg: "",
   authPanelBg: "",
   registerPanelBg: "",
+};
+
+// メンバーカードの各スロットへ、GETレスポンスのどのフィールドを出すか。
+// 値は member.raw(APIが返した元オブジェクト)へのドット区切りパス。
+// 空文字はそのスロットを表示しない。
+export interface MemberCardSlots {
+  /** 主表示(既定: 名前) */
+  title: string;
+  /** 副表示(既定: ユーザー名) */
+  subtitle: string;
+  /** 右上などのバッジ(既定: 在室ステータス) */
+  badge: string;
+  /** アイコン画像のURL。画像が無ければ title の先頭1文字を出す */
+  icon: string;
+}
+
+export const DEFAULT_MEMBER_CARD_SLOTS: MemberCardSlots = {
+  title: "name",
+  subtitle: "username",
+  badge: "status",
+  icon: "iconUrl",
 };
 
 // UI 全体の拡大率。ルート要素の font-size(rem 基準)を倍率で切り替えて、
@@ -215,6 +345,11 @@ export interface AppSettings {
   // 続くと画面を半分暗くし、人が近づく(顔検出)か操作で即復帰する
   presenceDimmingEnabled: boolean;
   getEndpoint: string;
+  // メンバー取得(GET)のレスポンスの読み取り方(JSONテンプレート)。
+  // POSTのボディテンプレートと同じ書き方で、読み取りたい位置へ {{key}} を置く。
+  memberResponseTemplate: string;
+  // メンバーカードの各スロットへ出す値(テンプレートのプレースホルダー名)
+  memberCardSlots: MemberCardSlots;
   // 外部サイト(ポータル等)。トップ画面の地球儀ボタンからアプリ内ブラウザで開く。
   // 複数登録すると一覧から選択、1件なら直接開く
   externalSites: ExternalSite[];
@@ -229,12 +364,11 @@ export interface AppSettings {
   apiToken: string;
   descriptorBodyTemplate: string;
   attendanceBodyTemplate: string;
-  // Socket.IO で受け取る更新通知の形。イベント名と、ペイロード中の
-  // ユーザー名・在室ステータスのフィールド名を設定で変えられるようにして、
-  // サーバー実装が変わっても再ビルドせずに追従できるようにする。
+  // Socket.IO で受け取る更新通知。イベント名と、ペイロードの読み取り方
+  // (JSONテンプレート)を設定で変えられるようにして、サーバー実装が
+  // 変わっても再ビルドせずに追従できるようにする。
   socketEventName: string;
-  socketUserField: string;
-  socketStatusField: string;
+  socketPayloadTemplate: string;
   // ジェスチャー認識(Rust側)の結果を在室ステータスへ変換するマッピング
   gestureStatusMap: GestureStatusMap;
   // 確認カードで「ちがう」を意味するジェスチャー("" は無効)
@@ -243,6 +377,8 @@ export interface AppSettings {
   gestureCountdownSeconds: number;
   // 推論間隔・カメラ配信・照合パラメータの調整
   performance: PerformanceSettings;
+  // 顔認証・ジェスチャーの判定領域(推論対象を絞る。映像自体は絞らない)
+  detection: DetectionSettings;
   // アクセントカラー・背景・レイアウトのカスタマイズ
   appearance: AppearanceSettings;
 }
@@ -257,6 +393,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   screenOffMinutes: 0,
   presenceDimmingEnabled: true,
   getEndpoint: "",
+  memberResponseTemplate: DEFAULT_MEMBER_RESPONSE_TEMPLATE,
+  memberCardSlots: DEFAULT_MEMBER_CARD_SLOTS,
   externalSites: [],
   externalSiteZoom: EXTERNAL_SITE_ZOOM_AUTO,
   postEndpoint: "",
@@ -266,12 +404,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   descriptorBodyTemplate: DEFAULT_DESCRIPTOR_BODY_TEMPLATE,
   attendanceBodyTemplate: DEFAULT_ATTENDANCE_BODY_TEMPLATE,
   socketEventName: "statusUpdated",
-  socketUserField: "userName",
-  socketStatusField: "newStatus",
+  socketPayloadTemplate: DEFAULT_SOCKET_PAYLOAD_TEMPLATE,
   gestureStatusMap: DEFAULT_GESTURE_STATUS_MAP,
   rejectGesture: DEFAULT_REJECT_GESTURE,
   gestureCountdownSeconds: GESTURE_COUNTDOWN_DEFAULT,
   performance: DEFAULT_PERFORMANCE,
+  detection: DEFAULT_DETECTION,
   appearance: DEFAULT_APPEARANCE,
 };
 
@@ -295,6 +433,96 @@ function normalizeExternalSites(stored: Partial<AppSettings>): ExternalSite[] {
     sites.push({ name: "ポータルサイト", url: legacyPortalUrl });
   }
   return sites;
+}
+
+/**
+ * フィールド名(ドット区切りパス)の正規化。空文字は「そのフィールドを使わない」
+ * を意味するため許容し、文字列以外だけを既定値へ戻す。
+ */
+function normalizePathMap<T extends object>(value: unknown, fallback: T): T {
+  const stored = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  // 既定値を土台にし、保存済みの文字列だけを上書きする。未知のキーは持ち込まず、
+  // 型が壊れた値(数値・null等)はその項目だけ既定値のまま残す。
+  const result = { ...fallback } as Record<string, unknown>;
+  for (const key of Object.keys(fallback)) {
+    const raw = stored[key];
+    if (typeof raw === "string") result[key] = raw.trim();
+  }
+  return result as T;
+}
+
+/**
+ * Socket.IO ペイロードの読み取り方。旧設定(フィールド名を個別に持つ
+ * socketUserField / socketStatusField)しか無い保存データからは、同じ意味の
+ * JSON テンプレートを組み立てて移行する。
+ */
+function migratedSocketPayloadTemplate(stored: Partial<AppSettings>): string {
+  const template = stored.socketPayloadTemplate;
+  if (typeof template === "string" && template.trim() !== "") return template;
+
+  const legacy = stored as { socketUserField?: unknown; socketStatusField?: unknown };
+  const userField = typeof legacy.socketUserField === "string" ? legacy.socketUserField.trim() : "";
+  const statusField =
+    typeof legacy.socketStatusField === "string" ? legacy.socketStatusField.trim() : "";
+  if (userField === "" && statusField === "") return DEFAULT_SOCKET_PAYLOAD_TEMPLATE;
+
+  return JSON.stringify(
+    {
+      [userField || "userName"]: "{{username}}",
+      [statusField || "newStatus"]: "{{status}}",
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * メンバー取得レスポンスの読み取り方。旧設定(フィールド名を個別に持つ
+ * memberFieldMap)しか無い保存データからは、同じ意味の JSON テンプレートを
+ * 組み立てて移行する。ドット区切りのパスは入れ子のオブジェクトへ展開する。
+ */
+function migratedMemberResponseTemplate(stored: Partial<AppSettings>): string {
+  const template = stored.memberResponseTemplate;
+  if (typeof template === "string" && template.trim() !== "") return template;
+
+  const legacy = (stored as { memberFieldMap?: unknown }).memberFieldMap;
+  if (!legacy || typeof legacy !== "object") return DEFAULT_MEMBER_RESPONSE_TEMPLATE;
+
+  const map = legacy as Record<string, unknown>;
+  const item: Record<string, unknown> = {};
+  for (const key of ["username", "name", "status", "iconUrl", "descriptor"]) {
+    const path = typeof map[key] === "string" ? (map[key] as string).trim() : "";
+    if (path === "") continue;
+    // "profile.fullName" → { profile: { fullName: "{{name}}" } }
+    const segments = path.split(".");
+    let node = item;
+    segments.forEach((segment, index) => {
+      if (index === segments.length - 1) {
+        node[segment] = `{{${key}}}`;
+        return;
+      }
+      if (!node[segment] || typeof node[segment] !== "object") node[segment] = {};
+      node = node[segment] as Record<string, unknown>;
+    });
+  }
+  if (Object.keys(item).length === 0) return DEFAULT_MEMBER_RESPONSE_TEMPLATE;
+
+  // listPath("data.members")は、その位置に一覧の配列がある形へ展開する。
+  const listPath = typeof map.listPath === "string" ? map.listPath.trim() : "";
+  if (listPath === "") return JSON.stringify([item], null, 2);
+
+  const root: Record<string, unknown> = {};
+  const segments = listPath.split(".");
+  let node = root;
+  segments.forEach((segment, index) => {
+    if (index === segments.length - 1) {
+      node[segment] = [item];
+      return;
+    }
+    node[segment] = {};
+    node = node[segment] as Record<string, unknown>;
+  });
+  return JSON.stringify(root, null, 2);
 }
 
 function finiteInRange(
@@ -323,6 +551,8 @@ export function normalizeSettings(value: unknown): AppSettings {
     stored.gestureStatusMap && typeof stored.gestureStatusMap === "object"
       ? stored.gestureStatusMap
       : {};
+  const detection: Partial<DetectionSettings> =
+    stored.detection && typeof stored.detection === "object" ? stored.detection : {};
   const stringValue = (candidate: unknown, fallback: string) =>
     typeof candidate === "string" ? candidate : fallback;
   // 空文字だと機能しない項目(イベント名・フィールド名)は既定値へ戻す
@@ -370,6 +600,8 @@ export function normalizeSettings(value: unknown): AppSettings {
         ? stored.presenceDimmingEnabled
         : DEFAULT_SETTINGS.presenceDimmingEnabled,
     getEndpoint: stringValue(stored.getEndpoint, DEFAULT_SETTINGS.getEndpoint),
+    memberResponseTemplate: migratedMemberResponseTemplate(stored),
+    memberCardSlots: normalizePathMap(stored.memberCardSlots, DEFAULT_MEMBER_CARD_SLOTS),
     externalSites: normalizeExternalSites(stored),
     externalSiteZoom: clampExternalSiteZoom(
       typeof stored.externalSiteZoom === "number"
@@ -393,11 +625,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     ),
     // 空文字だと購読できない/読み取れないため、未設定・空は既定値へ戻す
     socketEventName: nonEmptyString(stored.socketEventName, DEFAULT_SETTINGS.socketEventName),
-    socketUserField: nonEmptyString(stored.socketUserField, DEFAULT_SETTINGS.socketUserField),
-    socketStatusField: nonEmptyString(
-      stored.socketStatusField,
-      DEFAULT_SETTINGS.socketStatusField,
-    ),
+    socketPayloadTemplate: migratedSocketPayloadTemplate(stored),
     gestureStatusMap: {
       rock: statusValue(gesture.rock, DEFAULT_GESTURE_STATUS_MAP.rock),
       scissors: statusValue(gesture.scissors, DEFAULT_GESTURE_STATUS_MAP.scissors),
@@ -473,6 +701,10 @@ export function normalizeSettings(value: unknown): AppSettings {
         0.9,
       ),
     },
+    detection: {
+      faceRegion: clampDetectionRegion(detection.faceRegion),
+      gestureRegion: clampDetectionRegion(detection.gestureRegion),
+    },
     appearance: {
       accentColor: accentValues.includes(String(appearance.accentColor))
         ? (appearance.accentColor as AccentColor)
@@ -483,6 +715,13 @@ export function normalizeSettings(value: unknown): AppSettings {
       memberListLayout: layoutValues.includes(String(appearance.memberListLayout))
         ? (appearance.memberListLayout as MemberListLayout)
         : DEFAULT_APPEARANCE.memberListLayout,
+      memberCardStyle: (MEMBER_CARD_STYLES as string[]).includes(String(appearance.memberCardStyle))
+        ? (appearance.memberCardStyle as MemberCardStyle)
+        : DEFAULT_APPEARANCE.memberCardStyle,
+      memberCardRoundIcon:
+        typeof appearance.memberCardRoundIcon === "boolean"
+          ? appearance.memberCardRoundIcon
+          : DEFAULT_APPEARANCE.memberCardRoundIcon,
       memberPanelBg: panelColor(appearance.memberPanelBg, DEFAULT_APPEARANCE.memberPanelBg),
       authPanelBg: panelColor(appearance.authPanelBg, DEFAULT_APPEARANCE.authPanelBg),
       registerPanelBg: panelColor(
@@ -539,7 +778,12 @@ function cloneSettings(settings: AppSettings): AppSettings {
     ...settings,
     gestureStatusMap: { ...settings.gestureStatusMap },
     performance: { ...settings.performance },
+    detection: {
+      faceRegion: { ...settings.detection.faceRegion },
+      gestureRegion: { ...settings.detection.gestureRegion },
+    },
     appearance: { ...settings.appearance },
+    memberCardSlots: { ...settings.memberCardSlots },
     externalSites: settings.externalSites.map((site) => ({ ...site })),
   };
 }

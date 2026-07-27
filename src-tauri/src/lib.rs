@@ -188,24 +188,110 @@ fn set_display_power(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-// スピーカーのハードウェア音量(ALSA ミキサー)を設定する。
-// PipeWire 未整備のミニマル startx キオスク環境のため amixer を直接叩く。
-// Master が存在しないサウンドカードでは PCM へフォールバックする。
+// スピーカーのハードウェア音量を設定する。
+//
+// 音声出力(audio.rs)は cpal → ALSA の `default` デバイスへ出しており、この
+// `default` は環境によって「サウンドカード直結」にも「pipewire-alsa/pulse 経由」
+// にもなる。後者の場合 ALSA 側には Master/PCM といったミキサーコントロールが
+// 存在せず、`amixer sset Master` は必ず失敗する(音は鳴るのに音量だけ変えられず
+// ログにエラーが並ぶ、という実機の症状の原因)。
+// そのため PipeWire → PulseAudio → ALSA の順に、その環境で実際に効くバックエンドを
+// 探して適用する。ALSA では機種ごとに異なるコントロール名(Master が無い等)にも
+// 対応するため、既知の名前を試したうえで最後は `amixer scontrols` の実在コントロールを
+// 自動検出する。どれか1つ成功した時点で打ち切る。
+fn run_volume_command(program: &str, args: &[&str]) -> Result<(), String> {
+    match std::process::Command::new(program).args(args).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("{program} {} が失敗しました: {status}", args.join(" "))),
+        Err(e) => Err(format!("{program} を実行できません: {e}")),
+    }
+}
+
+/// PipeWire(wpctl)で既定シンクの音量を設定する。
+fn set_volume_pipewire(percent: u8) -> Result<(), String> {
+    run_volume_command(
+        "wpctl",
+        &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{percent}%")],
+    )?;
+    // ミュート状態のままだと音量だけ変えても無音のため合わせて解除する。
+    let _ = run_volume_command("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
+    Ok(())
+}
+
+/// PulseAudio(pactl)で既定シンクの音量を設定する。
+fn set_volume_pulse(percent: u8) -> Result<(), String> {
+    run_volume_command(
+        "pactl",
+        &["set-sink-volume", "@DEFAULT_SINK@", &format!("{percent}%")],
+    )?;
+    let _ = run_volume_command("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "0"]);
+    Ok(())
+}
+
+/// `amixer scontrols` の出力から先頭のコントロール名を取り出す。
+/// 出力例: `Simple mixer control 'Master',0` → `Master`
+fn first_alsa_control() -> Option<String> {
+    let output = std::process::Command::new("amixer")
+        .arg("scontrols")
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.lines().find_map(|line| {
+        let start = line.find('\'')? + 1;
+        let rest = &line[start..];
+        let end = rest.find('\'')?;
+        Some(rest[..end].to_string())
+    })
+}
+
+/// ALSA(amixer)で音量を設定する。機種差を吸収するため既知の名前を順に試し、
+/// どれも無ければ実在するコントロールを自動検出して使う。
+fn set_volume_alsa(percent: u8) -> Result<(), String> {
+    let level = format!("{percent}%");
+    let mut last_err = String::new();
+
+    for control in ["Master", "PCM", "Speaker", "Headphone", "Digital"] {
+        match run_volume_command("amixer", &["-q", "sset", control, &level, "unmute"]) {
+            Ok(()) => return Ok(()),
+            // amixer 自体が無い場合は他の名前を試すだけ無駄なので即座に諦める。
+            Err(e) if e.contains("を実行できません") => return Err(e),
+            Err(e) => last_err = e,
+        }
+    }
+
+    if let Some(detected) = first_alsa_control() {
+        match run_volume_command("amixer", &["-q", "sset", &detected, &level, "unmute"]) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = e,
+        }
+    }
+
+    Err(if last_err.is_empty() {
+        "amixer に操作できるミキサーコントロールがありません".to_string()
+    } else {
+        last_err
+    })
+}
+
 #[tauri::command]
 fn set_system_volume(percent: u8) -> Result<(), String> {
     let percent = percent.min(100);
-    let mut last_err = String::new();
-    for control in ["Master", "PCM"] {
-        match std::process::Command::new("amixer")
-            .args(["-q", "sset", control, &format!("{percent}%"), "unmute"])
-            .status()
-        {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => last_err = format!("amixer sset {control} が失敗しました: {status}"),
-            Err(e) => last_err = format!("amixer を実行できません: {e}"),
+    let mut errors: Vec<String> = Vec::new();
+
+    for (backend, result) in [
+        ("PipeWire", set_volume_pipewire(percent)),
+        ("PulseAudio", set_volume_pulse(percent)),
+        ("ALSA", set_volume_alsa(percent)),
+    ] {
+        match result {
+            Ok(()) => return Ok(()),
+            Err(e) => errors.push(format!("{backend}: {e}")),
         }
     }
-    Err(format!("音量を設定できませんでした: {last_err}"))
+
+    // どのバックエンドで何が起きたかを1行にまとめて返す(必要なパッケージが
+    // 入っていないだけなのか、コントロール名が違うのかを切り分けられるように)。
+    Err(format!("音量を設定できませんでした({})", errors.join(" / ")))
 }
 
 // フッターのタスクマネージャ表示用のリアルタイム統計。

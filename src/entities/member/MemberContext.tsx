@@ -53,7 +53,9 @@ export function MemberProvider({ children }: { children: ReactNode }) {
   // による裏側での再取得ではメンバー一覧がちらつかないようにする
   const loadMembers = useCallback(
     (showSpinner: boolean) => {
-      const requestKey = `${settings.getEndpoint}\0${settings.apiToken}`;
+      // 読み取りテンプレートを変えたら同じエンドポイントでも読み替え直す必要が
+      // あるため、リクエストの同一性判定にも含める。
+      const requestKey = `${settings.getEndpoint}\0${settings.apiToken}\0${settings.memberResponseTemplate}`;
       const inFlight = requestRef.current;
       if (inFlight?.key === requestKey) {
         // 更新通知のburstで通信を中断し続けない。処理中はdirtyだけを立て、
@@ -71,7 +73,12 @@ export function MemberProvider({ children }: { children: ReactNode }) {
       const controller = new AbortController();
       const statusRevision = localStatusRevisionRef.current;
       if (showSpinner) setIsLoading(true);
-      const promise = fetchMembers(settings.getEndpoint, settings.apiToken, controller.signal)
+      const promise = fetchMembers(
+        settings.getEndpoint,
+        settings.apiToken,
+        controller.signal,
+        settings.memberResponseTemplate,
+      )
         .then((data) => {
           if (requestRef.current?.controller !== controller || controller.signal.aborted) return;
           // このGET開始後にローカル更新が成功していれば、開始前のサーバー状態で
@@ -100,7 +107,7 @@ export function MemberProvider({ children }: { children: ReactNode }) {
       requestRef.current = { key: requestKey, controller, promise };
       return promise;
     },
-    [settings.getEndpoint, settings.apiToken],
+    [settings.getEndpoint, settings.apiToken, settings.memberResponseTemplate],
   );
 
   // 手動更新ボタンが完了を待って表示を戻せるよう、取得の Promise を返す

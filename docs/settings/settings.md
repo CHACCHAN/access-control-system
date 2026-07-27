@@ -43,7 +43,7 @@ Rust 側は不正値を安全な範囲にクランプし、未設定なら既定
 |---|---|---|
 | theme | dark | ライト / ダークテーマ |
 | uiScale | 1.0 | UI 全体の拡大率(0.8〜1.5)。ルート font-size を倍率で変え、rem ベースのサイズ・余白・文字を一括で拡大縮小 |
-| hardwareVolume | 80 | スピーカーの**ハードウェア音量**(0〜100%)。ソフトウェア音量ではなく ALSA(amixer sset Master、無ければ PCM)を直接操作する。スライダー操作時に設定へ即時保存して端末へ反映するため、設定画面を閉じても値は維持される。起動時にも保存値を再適用する |
+| hardwareVolume | 80 | スピーカーの**ハードウェア音量**(0〜100%)。ソフトウェア音量ではなく端末の実音量を操作する。環境差を吸収するため **PipeWire(`wpctl`)→ PulseAudio(`pactl`)→ ALSA(`amixer`)の順に試し、最初に成功したもの**を使う(ALSA では Master / PCM / Speaker / Headphone / Digital を順に試し、いずれも無ければ `amixer scontrols` で実在コントロールを自動検出)。スライダー操作時に設定へ即時保存して端末へ反映するため、設定画面を閉じても値は維持される。起動時にも保存値を再適用する |
 | rebootScheduleEnabled | true | 自動再起動のオン/オフ(トグル)。オフの間は rebootSchedule を保持したまま発火しない |
 | rebootSchedule | (空) | 毎日この時刻(HH:MM)に端末を自動再起動 |
 | screenOffEnabled | true | 自動消灯のオン/オフ(トグル)。オフの間は screenOffMinutes を保持したまま消灯しない |
@@ -62,6 +62,8 @@ Rust 側は不正値を安全な範囲にクランプし、未設定なら既定
 | appearance.accentColor | cyan | アクセントカラー(cyan/blue/emerald/violet/rose/amber) |
 | appearance.backgroundPattern | grid | 背景パターン(grid/dots/diagonal/circuit/signal/none)。静的はトップ画面全体、アニメ付き(circuit/signal)は顔認証パネルの背景のみに描画 |
 | appearance.memberListLayout | grid | メンバー一覧レイアウト(grid/compact/list) |
+| appearance.memberCardStyle | status | メンバーカード1枚の見た目(status=在室状況で配色/solid=単色/outline=枠線のみ/minimal=枠線も塗りもなし/glass=すりガラス)。並べ方(memberListLayout)とは独立 |
+| appearance.memberCardRoundIcon | false | メンバーカードのアイコンを円形にするか(false は角丸の四角) |
 | appearance.memberPanelBg | (空) | トップ左パネルの背景色(空は既定) |
 | appearance.authPanelBg | (空) | トップ右パネルの背景色(空は既定) |
 | appearance.registerPanelBg | (空) | 顔登録画面の背景色(空は既定) |
@@ -101,18 +103,83 @@ Rust 側は不正値を安全な範囲にクランプし、未設定なら既定
 
 | キー | 既定値 |
 |---|---|
+| memberResponseTemplate | `[{"username":"{{username}}","name":"{{name}}","status":"{{status}}","iconUrl":"{{iconUrl}}","descriptor":"{{descriptor}}"}]` |
+| memberCardSlots.title | `name` |
+| memberCardSlots.subtitle | `username` |
+| memberCardSlots.badge | `status` |
+| memberCardSlots.icon | `iconUrl` |
 | descriptorBodyTemplate | `{"descriptor": "{{descriptor}}"}` |
 | attendanceBodyTemplate | `{"userName": "{{username}}", "name": "{{name}}", "newStatus": "{{status}}"}` |
 | socketEventName | `statusUpdated` |
-| socketUserField | `userName` |
-| socketStatusField | `newStatus` |
+| socketPayloadTemplate | `{"userName": "{{username}}", "newStatus": "{{status}}"}` |
 
-`socketEventName` は購読する Socket.IO のイベント名、`socketUserField` /
-`socketStatusField` はそのペイロードから読み取るフィールド名
-(→ [api/external-api.md](../api/external-api.md))。いずれも空にすると
-既定値へ戻る(空だと購読・読み取りができないため)。
+4つのテンプレートはいずれも「通常の JSON の、値の位置に `{{名前}}` を置く」
+同じ書き方だが、**向きが2種類ある**。
 
-### ジェスチャー(GESTURE)
+- **送信**(`descriptorBodyTemplate` / `attendanceBodyTemplate`): 送る JSON の形を
+  書き、`{{名前}}` の位置へ実値が埋め込まれる。
+- **受信**(`memberResponseTemplate` / `socketPayloadTemplate`): 受け取る JSON の
+  形を書き、`{{名前}}` を置いた位置から値を読み取る。テンプレートに書いていない
+  キーは無視されるので、応答に余分な項目があっても構わない。
+
+受信テンプレートでは配列を**要素1件分だけ**書き、その位置が一覧本体を表す。
+たとえば応答が `{"data":{"members":[{"id":...}]}}` なら
+`{"data":{"members":[{"id":"{{username}}", ...}]}}` と書く。ドット区切りのパス
+指定ではなく、応答と同じ入れ子構造をそのまま書く点に注意。
+
+`memberResponseTemplate` には `{{username}}` / `{{name}}` / `{{status}}` が必須
+(欠けていると保存時に弾く)。`{{iconUrl}}` / `{{descriptor}}` は省略可。
+`{{status}}` の**値**は `在室` / `外出` / `帰宅` のいずれかである必要がある
+(位置は自由に変えられるが、値の読み替えには対応しない)。
+`socketPayloadTemplate` には `{{username}}` / `{{status}}` が必須。
+
+`memberCardSlots` はメンバーカードのどの位置にどの値を出すかの割り当てで、
+値は `memberResponseTemplate` で取り出したプレースホルダー名。**表示専用の値を
+独自の名前**(例 `{{team}}`)でテンプレートに足すと、そのままカードへ出せる。
+空文字にするとその部分は表示されない。`icon` は画像 URL(`http`/`https`/
+`data:image` のみ許可)として解釈し、URL が無い・読み込めない場合は主表示の
+先頭 1 文字を表示する → [ui/screens.md](../ui/screens.md)。
+
+`socketEventName` は購読する Socket.IO のイベント名で、空にすると既定値へ戻る。
+
+旧設定(フィールド名を個別に持つ `memberFieldMap` / `socketUserField` /
+`socketStatusField`)は、読み込み時に同じ意味のテンプレートへ自動移行される。
+
+### 認識(RECOGNITION)
+
+判定エリア(推論の対象範囲)とジェスチャー操作をまとめたセクション
+(旧「ジェスチャー(GESTURE)」を改称し、判定エリアを追加した)。
+
+#### 判定エリア
+
+| キー | 既定値 |
+|---|---|
+| detection.faceRegion | `{ left: 0, top: 0, right: 1, bottom: 1 }`(全体) |
+| detection.gestureRegion | `{ left: 0, top: 0, right: 1, bottom: 1 }`(全体) |
+
+カメラフレームのうち、**顔認証・ジェスチャーの推論対象にする範囲**を
+フレーム全体に対する 0〜1 の割合(左上原点)で指定する。背景を人が通る・
+隣の席が写り込むといった誤検出を、カメラの画角を変えずに抑えるための設定。
+
+- **フロントへ配信する映像は従来どおりフレーム全体**。絞られるのは推論の
+  入力だけで、画面に映る範囲は変わらない。
+- Rust 側(`src-tauri/src/settings.rs` の `load_detection`)が推論のたびに
+  読み、`RgbBuf::crop` でフレームを切り出してからモデルへ渡す
+  (→ `src-tauri/src/vision/mod.rs` の `RoiFrame`)。検出結果の座標は
+  全フレーム座標へ戻してからオーバーレイ・戻り値に載せるため、顔枠や手の
+  骨格は従来どおり正しい位置に描画される。
+- 顔の判定エリアは**顔認証・顔登録・消灯中の人感復帰**の全てに適用される
+  (登録できたのに認証されない、といったズレを防ぐため)。
+- 顔サイズの近接判定(`performance.minFaceWidthRatio`)は、切り出し後ではなく
+  **フレーム全体の幅**に対する比率で評価する。領域を絞っても既存のしきい値の
+  意味が変わらないようにするため。
+- 幅・高さの下限は 10%。反転・潰れた値は読み込み時に救済され、不正値は全体へ
+  フォールバックするため、設定ミスで推論が止まることはない。
+
+設定画面では簡易的な人物サンプルの上に判定エリアを重ねてプレビューし、
+**グレーの部分が認識対象外**であることを示す(実カメラは開かない)。
+
+#### ジェスチャー
 
 | キー | 既定値 |
 |---|---|
@@ -131,6 +198,10 @@ Rust 側は不正値を安全な範囲にクランプし、未設定なら既定
 
 各ジェスチャーへのステータス割り当ては、ダークテーマで見づらい OS 標準の
 プルダウンではなくボタン選択式(在室 / 外出 / 帰宅 / なし)。
+
+同じ理由で、**設定画面では OS 標準の `<select>` を使わない**(ダークテーマで
+白く塗り潰されて読めなくなるため)。選択肢はボタン選択式にすること。
+メンバーカードの表示項目(APIボディ)も同じ方式。
 
 ### ログ(LOGS)/ システム(SYSTEM)
 

@@ -1,14 +1,15 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { AppSettings, GestureStatusMap } from "@/shared/hooks/useSettings";
+import type { AppSettings, DetectionRegion, GestureStatusMap } from "@/shared/hooks/useSettings";
 import { ATTENDANCE_STATUSES } from "@/entities/member/statusStyle";
 import {
   GesturePaperIcon,
   GestureRockIcon,
   GestureScissorsIcon,
   GestureThumbsDownIcon,
-  HandIcon,
+  ScanAreaIcon,
 } from "@/shared/ui/icons";
 import { SectionHeader, SettingsCard } from "../fields";
+import { DetectionRegionField } from "./DetectionRegionField";
 
 interface SectionProps {
   draft: AppSettings;
@@ -29,15 +30,44 @@ const GESTURE_FIELDS: { key: keyof GestureStatusMap; icon: IconType; label: stri
 // 正規化(normalizeSettings)は 0〜10 の整数を受け付ける
 const COUNTDOWN_CHOICES = [0, 1, 2, 3, 5, 10] as const;
 
-export function GestureSection({ draft, setDraft }: SectionProps) {
+export function RecognitionSection({ draft, setDraft }: SectionProps) {
+  function setRegion(key: "faceRegion" | "gestureRegion", region: DetectionRegion) {
+    setDraft((d) => ({ ...d, detection: { ...d.detection, [key]: region } }));
+  }
+
   return (
     <SettingsCard>
       <SectionHeader
-        icon={HandIcon}
-        eyebrow="GESTURE"
-        title="ジェスチャー"
-        description="カメラに向けた手の形で、画面に触れずに在室ステータスの更新や確認の操作ができます"
+        icon={ScanAreaIcon}
+        eyebrow="RECOGNITION"
+        title="認識"
+        description="カメラのどの範囲を認識対象にするかと、手の形(ジェスチャー)での操作を設定します"
       />
+
+      <p className="mb-3 font-mono text-[10px] font-medium uppercase tracking-[0.25em] text-cyan-600/80 dark:text-cyan-400/70">
+        detection area
+      </p>
+      <div className="space-y-6">
+        <DetectionRegionField
+          label="顔認証の判定エリア"
+          hint="ここで囲んだ範囲に写った顔だけを認証します。背景を通る人や隣の席が写り込む場合に絞ってください"
+          region={draft.detection.faceRegion}
+          onChange={(region) => setRegion("faceRegion", region)}
+          accent="cyan"
+        />
+        <DetectionRegionField
+          label="ジェスチャーの判定エリア"
+          hint="ここで囲んだ範囲に写った手だけを読み取ります。顔より広め・低めに取ると手を上げやすくなります"
+          region={draft.detection.gestureRegion}
+          onChange={(region) => setRegion("gestureRegion", region)}
+          accent="amber"
+        />
+      </div>
+      <p className="mt-2 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+        グレーの部分は認識しません。カメラ映像の表示自体は変わらず、絞られるのは判定の範囲だけです
+      </p>
+
+      <div className="my-7 border-t border-dashed border-slate-200 dark:border-white/10" />
 
       <p className="mb-3 font-mono text-[10px] font-medium uppercase tracking-[0.25em] text-cyan-600/80 dark:text-cyan-400/70">
         status

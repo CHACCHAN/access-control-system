@@ -1,6 +1,6 @@
 [package]
 name = "access-control-system"
-version = "0.4.3"
+version = "0.7.1"
 description = "Laboratory attendance kiosk with face and gesture recognition"
 authors = ["Yuya Nakayama"]
 license = "MIT"

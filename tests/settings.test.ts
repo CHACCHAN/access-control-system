@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_APPEARANCE,
   DEFAULT_PERFORMANCE,
+  MIN_REGION_SIZE,
   normalizeSettings,
 } from "../src/shared/hooks/useSettings";
 
@@ -112,19 +113,77 @@ describe("normalizeSettings", () => {
     // 未設定(旧バージョンの保存データ)は既定値で補完される
     const migrated = normalizeSettings({ wsSignalField: "message", wsSignalValue: "update" });
     expect(migrated.socketEventName).toBe("statusUpdated");
-    expect(migrated.socketUserField).toBe("userName");
-    expect(migrated.socketStatusField).toBe("newStatus");
-
-    // 空文字・空白のみ・不正型は購読/読み取りができないため既定値へ戻す
-    const settings = normalizeSettings({
-      socketEventName: "  ",
-      socketUserField: 123,
-      socketStatusField: " status ",
+    expect(JSON.parse(migrated.socketPayloadTemplate)).toEqual({
+      userName: "{{username}}",
+      newStatus: "{{status}}",
     });
+
+    // 空文字・空白のみは購読できないため既定値へ戻す
+    const settings = normalizeSettings({ socketEventName: "  " });
     expect(settings.socketEventName).toBe("statusUpdated");
-    expect(settings.socketUserField).toBe("userName");
-    // 前後の空白は落として保持する
-    expect(settings.socketStatusField).toBe("status");
+  });
+
+  test("旧設定(フィールド名指定)からペイロードテンプレートへ移行する", () => {
+    const settings = normalizeSettings({
+      socketUserField: "user",
+      socketStatusField: "state",
+    });
+    expect(JSON.parse(settings.socketPayloadTemplate)).toEqual({
+      user: "{{username}}",
+      state: "{{status}}",
+    });
+  });
+
+  test("旧設定(memberFieldMap)からGETテンプレートへ移行する", () => {
+    const settings = normalizeSettings({
+      memberFieldMap: {
+        listPath: "data.members",
+        username: "id",
+        name: "profile.fullName",
+        status: "state",
+        iconUrl: "",
+        descriptor: "embedding",
+      },
+    });
+    expect(JSON.parse(settings.memberResponseTemplate)).toEqual({
+      data: {
+        members: [
+          {
+            id: "{{username}}",
+            profile: { fullName: "{{name}}" },
+            state: "{{status}}",
+            embedding: "{{descriptor}}",
+          },
+        ],
+      },
+    });
+  });
+
+  test("判定領域は0〜1へ収め、反転・潰れを救済する", () => {
+    // 未設定(旧バージョンの保存データ)は全面 = 従来と同じ挙動
+    expect(normalizeSettings({}).detection.faceRegion).toEqual({
+      left: 0,
+      top: 0,
+      right: 1,
+      bottom: 1,
+    });
+
+    // 範囲外・非数はクランプ、左右反転は入れ替え
+    const settings = normalizeSettings({
+      detection: {
+        faceRegion: { left: 0.8, top: -3, right: 0.2, bottom: Number.NaN },
+        gestureRegion: { left: 0.5, top: 0.5, right: 0.5, bottom: 0.5 },
+      },
+    });
+    const face = settings.detection.faceRegion;
+    expect(face.left).toBeLessThan(face.right);
+    expect(face.left).toBeGreaterThanOrEqual(0);
+    expect(face.bottom).toBeLessThanOrEqual(1);
+
+    // 潰れた領域は最小サイズまで広げる(推論が成立しなくなるのを防ぐ)
+    const gesture = settings.detection.gestureRegion;
+    expect(gesture.right - gesture.left).toBeGreaterThanOrEqual(MIN_REGION_SIZE - 1e-9);
+    expect(gesture.bottom - gesture.top).toBeGreaterThanOrEqual(MIN_REGION_SIZE - 1e-9);
   });
 
   test("不正なenumとパネル背景を既定値へ戻す", () => {
