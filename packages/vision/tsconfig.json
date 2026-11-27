@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "lib": ["ES2023", "WebWorker"] },
+  "compilerOptions": { "lib": ["ES2023", "DOM", "WebWorker.ImportScripts"], "types": ["bun"] },
   "include": ["src"]
 }

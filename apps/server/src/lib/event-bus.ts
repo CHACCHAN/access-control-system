@@ -1,12 +1,18 @@
-import type { MonitorSample, SettingKey } from "@acs/contracts";
+import type { MonitorSample, SettingKey, VisionModelsStatus } from "@acs/contracts";
 
 /**
  * モジュール間のやり取りに使うプロセス内イベントバス。
- * モジュール同士は直接 import せず、ここにイベントを流して疎結合にする(docs/architecture.md 6 章)。
+ * モジュール同士は直接 import せず、ここにイベントを流して疎結合にする(docs/server/modules.md)。
  */
 export interface DomainEvents {
   "settings.changed": { keys: SettingKey[] };
   "monitor.sampled": { sample: MonitorSample };
+  /** メンバーの追加・削除・名前や状態の変更 */
+  "members.changed": Record<string, never>;
+  /** 顔ベクトルの追加・入れ替え・削除 */
+  "faces.changed": Record<string, never>;
+  "vision.models": { status: VisionModelsStatus };
+  "vision.handModels": { status: VisionModelsStatus };
 }
 
 type Handler<T> = (payload: T) => void | Promise<void>;

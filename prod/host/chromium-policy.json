@@ -1,0 +1,15 @@
+{
+  "VideoCaptureAllowedUrls": ["http://127.0.0.1:3000"],
+  "AutoplayAllowlist": ["http://127.0.0.1:3000"],
+  "TranslateEnabled": false,
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "DefaultNotificationsSetting": 2,
+  "DefaultGeolocationSetting": 2,
+  "DownloadRestrictions": 3,
+  "DeveloperToolsAvailability": 2
+}

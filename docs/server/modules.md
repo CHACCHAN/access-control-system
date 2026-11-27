@@ -1,0 +1,328 @@
+# サーバーのモジュール
+
+## 概要
+
+サーバー(`apps/server`)は Bun + Hono + Prisma で作ったモジュラモノリスである。機能ごとに `apps/server/src/modules/<名前>/` へ分け、モジュール同士は直接呼び合わず、プロセス内のイベントバスで変更を知らせ合う。
+
+- 入口は `apps/server/src/index.ts`。env を読み、DB とイベントバスを作り、各モジュールを組み立てて Bun に渡す(composition root)。
+- HTTP のルートは `apps/server/src/app.ts` の `createApp` で束ねる。API の仕様は [HTTP API と WebSocket](../api/http-api.md) にある。
+- アプリの動作に関わる値はすべて設定(settings モジュール、DB に保存)から読む。env に置くのは起動に必要な値だけである。
+- 今あるモジュールは settings、members、face、attendance、tts、vision、monitor、realtime の 8 つ。upstream、host、logs は未実装である。
+
+```
+apps/server/
+  package.json          scripts(dev / start / typecheck / db:*)
+  prisma.config.ts      Prisma CLI の設定(スキーマとマイグレーションの場所、DATABASE_URL)
+  prisma/               schema.prisma と migrations/(→ データベース)
+  src/
+    index.ts            組み立てと起動
+    app.ts              ルートを束ねる。キオスクが型(AppType)を import する
+    lib/
+      env.ts            環境変数の読み込みと検証
+      db.ts             Prisma クライアントを作る
+      event-bus.ts      プロセス内のイベントバス
+      zip.ts            zip から必要なファイルだけを取り出す(vision が使う)
+      cross-origin-isolation.ts  COOP/COEP を付けるミドルウェア
+      kiosk-static.ts   ビルドしたキオスクの画面を配信する(KIOSK_DIST_DIR を指定したとき)
+    modules/
+      settings/  members/  face/  attendance/  tts/  vision/  monitor/  realtime/
+    testing/
+      build-zip.ts      テスト用の zip を組み立てる
+    generated/prisma/   prisma generate が作るクライアント(git の対象外)
+```
+
+## モジュールの作り
+
+1 つのモジュールは、役割ごとに次のファイルに分ける。必要のないファイルは作らない(例: DB を使わない tts には `repository.ts` がない)。
+
+| ファイル        | 役割                                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.ts`      | モジュールを作る関数(`createXxxModule`)と、公開する型の re-export。依存(`db`、`bus`、`settings` など)を受け取り、`repository` を作って `service` に渡す |
+| `routes.ts`     | Hono のルート。`zValidator` で入力を検証し、`service` を呼び、状態コードを決める。業務の処理は書かない                                                  |
+| `service.ts`    | 業務の処理。イベントバスへの通知もここで行う。DB には `repository` を通してだけ触る                                                                     |
+| `repository.ts` | Prisma を使う DB 操作。複数の書き込みはここでトランザクションにまとめる。テストではメモリの実装に差し替える                                             |
+| `types.ts`      | 公開インターフェース(`XxxService`)と、外に見せる例外などの型。ほかのモジュールと `routes.ts` はこの型だけを見る                                         |
+
+守っていること:
+
+- **ほかのモジュールの実装を import しない。** 使うのは公開インターフェースの型だけで、実体は `index.ts`(composition root)で渡す。例えば members は `import type { SettingsService } from "../settings"` で型を受け、`createMembersModule({ db, settings, bus })` で実体をもらう。
+- 変更をほかのモジュールに知らせるときは、相手を呼ばずにイベントバスに流す。
+- 時計(`now`)・`fetch`・ファイルの置き場所(`dir`)・OS の情報(`sources`)など、外の世界に触る部分は引数で差し替えられるようにする(テストのため)。
+- `app.ts` はキオスクに型として import されるので、Prisma や Bun に依存するコードを import しない(型の import だけにする)。WebSocket の `upgradeWebSocket` も `index.ts` で `hono/bun` から取り、`AppDeps` として渡している。
+
+## 組み立て(`index.ts` と `app.ts`)
+
+`apps/server/src/index.ts` は上から順に次を行う。
+
+1. `loadEnv()` で環境変数を検証する。不正なら `環境変数が不正です` の例外で止まる。
+2. `createDb(env.DATABASE_URL)` で Prisma クライアントを作る。
+3. `new EventBus()` を作る。
+4. `await createSettingsModule({ db, bus })`。DB から保存済みの設定を読み込むので非同期である。DB に届かない・テーブルがないときは、ここで起動に失敗する。
+5. `createMembersModule({ db, settings, bus })`、`createFaceModule({ db, bus })`、`createAttendanceModule({ db, bus })`。
+6. `createRealtimeModule({ bus, settings, members })`。イベントバスの購読をここで始めるので、このあとに動き出すモジュールのイベントも取りこぼさない。
+7. `createMonitorModule({ settings, bus })` を作って `start()`。
+8. `createVisionModule(...)` と `createHandModelsModule(...)` を作って `start()`(`dir` は `env.MODELS_DIR`)。
+9. `createTtsModule({ settings, bus, baseUrl: env.VOICEVOX_URL })`。
+10. `createApp({...})` に全モジュールを渡して `/api` のアプリを作る。
+11. 外側に Hono のアプリをもう 1 つ作り、`crossOriginIsolation()`(すべての応答に COOP/COEP を付けるミドルウェア)を掛けて `/api` のアプリをつなぐ。env の `KIOSK_DIST_DIR` があれば、その後ろに `kioskStatic(dir)`(ビルドした画面の配信)をつなぐ。`KIOSK_DIST_DIR` に `index.html` がなければ例外で止まる。
+12. `export default { hostname: env.HOST, port, fetch, websocket, idleTimeout: 0 }` で Bun に渡す。
+
+各モジュールの `stop()` は index.ts からは呼んでいない(テストで使う)。終了時の後始末(グレースフルシャットダウン)はない。
+
+`apps/server/src/app.ts` の `createApp(deps: AppDeps)` は、`/api` の下に `/health` と各モジュールのルート(`/settings`、`/monitor`、`/members`、`/faces`、`/attendance`、`/vision`、`/tts`、`/events`)をつなぐ。戻り値の型 `AppType` をキオスクの Hono RPC が使う(→ [HTTP API と WebSocket](../api/http-api.md))。
+
+## イベントバス
+
+`apps/server/src/lib/event-bus.ts` の `EventBus` は、モジュール間で変更を知らせるためのプロセス内のイベントバスである。
+
+- `on(type, handler)` で購読し、戻り値の関数で購読をやめる。
+- `emit(type, payload)` は、登録順にハンドラーを 1 つずつ `await` する。1 つが例外を投げても `console.error` に出して残りを呼び、`emit` 自体は失敗しない。
+- `emit` を `await` した側は、すべてのハンドラー(WebSocket への送信を含む)が終わるまで待つ。HTTP の応答もそのあとになる。
+- イベントの名前と中身は `DomainEvents` で型を付けている。プロセスの外へは出ない(Redis の pub/sub は使っていない)。
+
+| イベント            | 中身                         | 出すモジュール                                                                  | 受けるモジュール                                                                                                                                                                                                                                                                     |
+| ------------------- | ---------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `settings.changed`  | `keys: SettingKey[]`         | settings(`patch` で 1 つ以上の項目が変わったとき)                               | realtime(WebSocket の `settings.changed` に変更後の全設定を付けて配る。秘密の値は伏せる)、monitor(`upstream.*` が変わったら上流の確認をすぐにやり直す)、vision(取得元の URL が変わり、今が `error` ならすぐ取り直す)、tts(`tts.cacheEntries` が変わったら覚えている音声をすぐ減らす) |
+| `monitor.sampled`   | `sample: MonitorSample`      | monitor(状態を取るたび)                                                         | realtime(WebSocket の `monitor.sample`)                                                                                                                                                                                                                                              |
+| `members.changed`   | なし                         | members(追加・名前の変更・削除)、face(顔の登録)、attendance(状態が変わったとき) | realtime(メンバー一覧を読み直して WebSocket の `members.changed`)                                                                                                                                                                                                                    |
+| `faces.changed`     | なし                         | face(顔の登録)、members(顔のあった人の削除)                                     | realtime(WebSocket の `faces.changed`)                                                                                                                                                                                                                                               |
+| `vision.models`     | `status: VisionModelsStatus` | vision の顔のモデル(状態が変わるたび)                                           | realtime(WebSocket の `vision.models`)                                                                                                                                                                                                                                               |
+| `vision.handModels` | `status: VisionModelsStatus` | vision の手のモデル(状態が変わるたび)                                           | realtime(WebSocket の `vision.handModels`)                                                                                                                                                                                                                                           |
+
+```mermaid
+flowchart LR
+  settings -- "settings.changed" --> bus((イベントバス))
+  members -- "members.changed<br/>faces.changed" --> bus
+  face -- "faces.changed<br/>members.changed" --> bus
+  attendance -- "members.changed" --> bus
+  monitor -- "monitor.sampled" --> bus
+  vision -- "vision.models<br/>vision.handModels" --> bus
+  bus -- "すべて" --> realtime
+  bus -- "settings.changed" --> monitor
+  bus -- "settings.changed" --> vision
+  bus -- "settings.changed" --> tts
+  realtime -- "WebSocket" --> kiosk["キオスク"]
+```
+
+vision と monitor は自分の状態を出すときに `void bus.emit(...)` とし、ハンドラーの終わりを待たない。
+
+## 環境変数
+
+`apps/server/src/lib/env.ts` が zod で検証する。ここにあるのは起動に必要な値だけで、それ以外はすべて設定画面から変える(→ [設定](../settings/settings.md))。
+
+| 名前             | 既定値                   | 内容                                                                                                                                                                                                                                                                                                                |
+| ---------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HOST`           | `127.0.0.1`              | 待ち受けるアドレス。既定では同じマシン(コンテナ)の中からしか届かない。本番の compose は app をホストのネットワークで動かすので、既定の `127.0.0.1` のままにする。ブリッジのネットワークで `ports` から公開するときだけ `0.0.0.0` にし、公開先を `127.0.0.1` に絞る(→ [本番機の導入と運用](../system/production.md)) |
+| `PORT`           | `3000`                   | 待ち受けるポート(1〜65535 の整数)                                                                                                                                                                                                                                                                                   |
+| `DATABASE_URL`   | なし(必須)               | PostgreSQL の接続文字列。Prisma の CLI も `apps/server/prisma.config.ts` からこれを読む                                                                                                                                                                                                                             |
+| `APP_VERSION`    | `dev`                    | `GET /api/health` と `GET /api/about` が返すバージョン。`dev` のままならルートの `package.json` の `version`(リリースのイメージで入れる)                                                                                                                                                                            |
+| `MODELS_DIR`     | `data/models`            | 顔と手のモデルを置くディレクトリ。相対パスはサーバーを起動したディレクトリから数える(`bun run dev` なら `apps/server/data/models`)。本番では volume を bind する予定                                                                                                                                                |
+| `VOICEVOX_URL`   | `http://localhost:50021` | VOICEVOX Engine の URL(URL として検証する)                                                                                                                                                                                                                                                                          |
+| `KIOSK_DIST_DIR` | なし                     | ビルドしたキオスクの画面(`apps/kiosk/dist`)の場所。指定すると app が画面も配信する(本番用。→ [HTTP API と WebSocket](../api/http-api.md) の「本番」)。空の文字列は指定なしと同じ。開発中は Vite が配信するので指定しない                                                                                            |
+
+devcontainer(`.devcontainer/compose.yaml`)では、`DATABASE_URL=postgresql://acs:acs@postgres:5432/acs`、`VOICEVOX_URL=http://voicevox:50021`、`MODELS_DIR=/access-control-system/.devcontainer/data/models` を workspace コンテナに渡している。`REDIS_URL=redis://redis:6379` も渡しているが、サーバーはまだ読んでいない(→ [データベース](database.md) の Redis の節)。`HOST` と `KIOSK_DIST_DIR` は渡さないので、サーバーは `127.0.0.1:3000` で待ち受け、画面は Vite が配信する。Vite の中継と VS Code のポートの転送は、どちらもコンテナの中から `localhost:3000` につなぐので、これで届く。
+
+## DB への接続(`lib/db.ts`)
+
+`createDb(databaseUrl)` は、Prisma 7 のクライアント(`apps/server/src/generated/prisma/client` から import)を、PostgreSQL のドライバーアダプター `@prisma/adapter-pg`(`PrismaPg`)で作る。型 `Db` は `PrismaClient` そのもので、各モジュールの `repository.ts` だけが使う。クライアントは `prisma generate`(`bun install` の postinstall でも走る)で作る。テーブルとマイグレーションは [データベース](database.md) にある。
+
+`lib/zip.ts` は、zip の中央ディレクトリだけを読み、必要なファイルだけを `DecompressionStream("deflate-raw")` で流しながら展開する小さな実装である。モデルのアーカイブ(約 289 MB)をメモリに載せないために作った。無圧縮と deflate だけに対応し、ZIP64 と暗号化には対応しない。
+
+## 各モジュール
+
+### settings(設定)
+
+| 項目                 | 内容                                                                      |
+| -------------------- | ------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/settings/`                                       |
+| 依存                 | `db`、`bus`                                                               |
+| 公開インターフェース | `SettingsService`(`current()`、`snapshot()`、`patch()`、`revisions()`)    |
+| ルート               | `GET /api/settings`、`PATCH /api/settings`、`GET /api/settings/revisions` |
+
+- 設定のスキーマ(`packages/contracts/src/settings/sections.ts`)と DB の上書き値から、今有効な設定を組み立ててメモリに持つ。起動時と、保存のたびに DB から読み直す(`reload`)。
+- `current()` はメモリの値をそのまま返す。ほかのモジュールは値が必要になるたびに `settings.current()` を呼ぶので、設定を変えれば再起動せずに次の処理から反映される。
+- `patch()` は値を項目ごとに検証し、1 つでも不正なら何も保存しない。初期値と同じ値は保存せず行を消す。変わった項目だけを 1 トランザクションで保存し、履歴を残し、`settings.changed` を出す。
+- 保存されていた値が今のスキーマに合わない(項目がなくなった、範囲が変わったなど)ときは、その値を無視して初期値を使い、`console.warn` に出す。起動できなくなるのを防ぐためである。
+- `current()` と `snapshot()` は、秘密の値(スキーマの `.meta()` に `secret: true` を付けた項目。今は `upstream.apiToken`)の扱いが違う。`current()` は本当の値を返し、サーバーのモジュール(monitor の上流 API の確認など)はこれを使う。`snapshot()` はキオスクへ送る形で、秘密の値を `SECRET_MASK`(`********`)に伏せる(空ならそのまま空。`@acs/contracts` の `maskSecrets`)。`GET /api/settings`、`PATCH` の応答、realtime が配る `settings.changed` はどれも `snapshot()` を使う。
+- `patch()` で秘密の値の項目に `SECRET_MASK` がそのまま届いたら、その項目は変えない(保存してある値を残す)。新しい文字列なら入れ替え、`""` なら消す(初期値なので行を消す)。
+- `revisions()` は履歴を新しい順に返す。秘密の値の項目は `********` に伏せる。
+- 保存の詳細は [データベース](database.md) の「設定の保存の仕方」、項目の一覧は [設定](../settings/settings.md) にある。
+
+### members(メンバー)
+
+| 項目                 | 内容                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/members/`                                                           |
+| 依存                 | `db`、`settings`、`bus`                                                                      |
+| 公開インターフェース | `MembersService`(`list()`、`create(name)`、`rename(id, name)`、`remove(id)`)                 |
+| ルート               | `GET /api/members`、`POST /api/members`、`PATCH /api/members/:id`、`DELETE /api/members/:id` |
+
+- メンバーの一覧(追加した順)・追加・名前の変更・削除。DB の行(`MemberRecord`、顔の数つき)を API の形 `MemberView` に直して返す(`toMemberView`)。
+- 追加した人の最初の状態は、設定 `registration.initialStatus`(追加した人の最初の状態、既定 `left`)。名前は前後の空白を除く。
+- 上流 API とつながる前なので、メンバーはキオスクの顔の登録の画面で追加した人だけである。`upstreamId` と `iconUrl` は常に `null`(→ [設計方針](../overview/design-plan.md))。
+- 変更のたびに `members.changed` を出す。削除した人に顔があれば `faces.changed` も出す。削除すると、顔ベクトルと在室状態の履歴も DB の `ON DELETE CASCADE` で消える。
+- 名前の変更と削除は、この端末だけのメンバー(`upstreamId` が `null`。`isLocalMember`)にしか許さない。上流 API のメンバーなら `UpstreamMemberError`(`types.ts`)を投げ、ルートが 409 にする。上流が正本なので、ここで変えても次の同期で戻ってしまうため。
+
+### face(顔ベクトル)
+
+| 項目                 | 内容                                                                             |
+| -------------------- | -------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/face/`                                                  |
+| 依存                 | `db`、`bus`                                                                      |
+| 公開インターフェース | `FaceService`(`gallery()`、`register(memberId, input)`、`removeLocal(memberId)`) |
+| ルート               | `GET /api/faces`、`PUT /api/faces/:memberId`、`DELETE /api/faces/:memberId`      |
+
+- `gallery()` は全員の顔ベクトルを、メンバーごとにまとめて返す。キオスクはこれを手元に持って照合する。
+- `register()` は、受け取ったベクトルを長さ 1 にそろえ(`normalize`。照合はコサイン類似度なので、内積だけで済むようにする)、`source: "local"` で保存する。既定(`replace: true`)ではその人の顔をすべて入れ替える。その人がいるかの確認・削除・追加・数え直しは 1 トランザクションで行う。すべて 0(長さ `MIN_FACE_VECTOR_NORM` 以下)のベクトルは `faceVectorSchema` が断るので、ルートが 400 を返し、`normalize` までは来ない。
+- 保存したら `faces.changed` と `members.changed`(顔の数が変わるため)を出す。
+- `removeLocal()` は、その人の顔のうちキオスクで登録したもの(`source: "local"`)だけを消し、消した数を返す。1 つでも消したら `faces.changed` と `members.changed` を出す。メンバーの操作の画面の「顔のデータを消す」で使う。
+- 上流 API への顔の送信は未実装(コードに「ここで送信キューに積む」というコメントだけがある)。
+
+### attendance(在室状態)
+
+| 項目                 | 内容                                            |
+| -------------------- | ----------------------------------------------- |
+| 場所                 | `apps/server/src/modules/attendance/`           |
+| 依存                 | `db`、`bus`                                     |
+| 公開インターフェース | `AttendanceService`(`change(memberId, change)`) |
+| ルート               | `POST /api/attendance/:memberId`                |
+
+- 在室状態を変える。今の状態を読み、違っていればメンバーの `status` と `statusSince` を更新し、`AttendanceEvent` に履歴(前の状態・新しい状態・`trigger`・時刻)を残す。ここまでを 1 トランザクションで行う。
+- 同じ状態なら何もせず、`changed: false` として今の値を返す。`members.changed` は状態が変わったときだけ出す。
+- 上流 API への送信(送信キュー)は未実装。
+
+### tts(読み上げ)
+
+| 項目                 | 内容                                                                               |
+| -------------------- | ---------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/tts/`                                                     |
+| 依存                 | `settings`、`bus`、`baseUrl`(env の `VOICEVOX_URL`)、`fetch`(テストで差し替え)     |
+| 公開インターフェース | `TtsService`(`speakers()`、`synthesize(text, voice?)`)、例外 `TtsUnavailableError` |
+| ルート               | `GET /api/tts/speakers`、`POST /api/tts/speak`                                     |
+
+- VOICEVOX Engine への中継。`speakers()` は `/speakers` から話す声だけを選んで一覧にする。`synthesize()` は `/audio_query` で読み方を作り、設定の速さ・音量・高さ・抑揚を当てはめてから `/synthesis` で WAV にする。
+- 作った音声は、声と文の組をキーにしてメモリに覚える(上限は設定 `tts.cacheEntries`「覚えておく音声の数」)。サーバーを再起動すると消える。DB は使わない。上限を下げたら `settings.changed` を受けてその場で古いものから捨てる。0 にしたら、覚えていた音声も使わない。
+- 待つ時間(設定 `tts.timeoutSeconds`「音声ができるのを待つ時間」)は 1 回の要求全体の締め切りで、`/audio_query` と `/synthesis` で同じ `AbortSignal` を使う(合わせてこの時間を超えない)。
+- VOICEVOX に届かない・時間切れ・エラーの応答は `TtsUnavailableError` にし、ルートが 503 にする。
+- 詳しくは [効果音と読み上げ](../audio/sound-and-speech.md) にある。
+
+### vision(顔と手のモデル)
+
+| 項目                 | 内容                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/vision/`(顔: `service.ts`、手: `hands.ts`)                                     |
+| 依存                 | `settings`、`bus`、`dir`(env の `MODELS_DIR`)、`fetch` と `now`(テストで差し替え)                       |
+| 公開インターフェース | `VisionModelsService`(`status()`、`open(name)`、`ensure()`、`start()`、`stop()`)。顔と手で 1 つずつ作る |
+| ルート               | `GET /api/vision/models`、`GET /api/vision/hand-models`、`GET /api/vision/models/:name`                 |
+
+推論はブラウザで行うので、サーバーの役目はモデルのファイルを用意してキオスクに配ることだけである(→ [ブラウザ内推論](../vision/inference.md))。顔のモデル(InsightFace の buffalo_l)は非商用ライセンスなのでイメージに含めず、初回の起動時に取得元から取ってくる。
+
+```mermaid
+stateDiagram-v2
+  [*] --> checking: start()
+  checking --> ready: MODELS_DIR に 3 つともそろっている
+  checking --> downloading: そろっていない。取得元から zip を取る
+  checking --> error: 取得元が空
+  downloading --> extracting: 取り終えた
+  downloading --> error: 接続できない / HTTP エラー / 途中で切れた
+  extracting --> ready: 3 つを展開できた
+  extracting --> error: zip に入っていない / 大きさが合わない
+  error --> checking: 再試行の時刻になった / 取得元の URL を直した
+```
+
+- **顔のモデル**(`createVisionModelsService`): `det_10g.onnx`、`2d106det.onnx`、`w600k_r50.onnx` の 3 つ(`FACE_MODEL_FILES`)。大きさ 0 より大きいファイルが 3 つともあれば `ready`。なければ設定 `vision.modelArchiveUrl`(モデルの取得元、既定は InsightFace の `buffalo_l.zip`)を `MODELS_DIR/.download.zip` に取り、3 つだけを `<名前>.part` に展開して大きさを確かめてから名前を変える。取得中は約 0.5 秒ごとに受け取った量を `vision.models` で知らせる。zip は成功しても失敗しても消す。
+- **手のモデル**(`createHandModelsService`): `palm_detection_mediapipe_2023feb.onnx` と `handpose_estimation_mediapipe_2023feb.onnx`(`HAND_MODEL_FILES`)。zip ではなくファイルごとに、設定 `vision.palmModelUrl`(手のひら検出のモデルの取得元)と `vision.handposeModelUrl`(指の位置のモデルの取得元)から取る。`extracting` はなく、取得中の進み具合は最初の 0 バイトしか知らせない。顔とは別に持つので、手のモデルが取れなくても顔認識は動く。
+- **失敗したとき**: 理由と再試行の時刻(`retryAt`)を `error` として知らせ、設定 `vision.downloadRetrySeconds`(取得に失敗したときの再試行の間隔、既定 300 秒)後にやり直す。`error` の間に取得元の URL を設定で直すと、待たずにすぐやり直す。
+- **配信**: `open(name)` は、名前が決まった 5 つのどれかで、その種類のモデルが `ready` のときだけファイルを開く(それ以外は `null`。パスを組み立てて任意のファイルを読ませないため)。ルートは顔、次に手の順に `open` を試し、ETag を付けて流す。
+- **モデルを入れ替えるとき**: ファイルがそろっていれば取得元は見ないので、URL を変えただけでは取り直さない。`MODELS_DIR` の該当ファイルを消してからサーバーを再起動する。
+
+### monitor(システムの状態)
+
+| 項目                 | 内容                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/monitor/`(`service.ts`、読み取り先 `sources.ts`、計算 `compute.ts`)                                          |
+| 依存                 | `settings`、`bus`、`sources`(既定は `linuxSources`)、`fetch` と `now`(テストで差し替え)                                               |
+| 公開インターフェース | `MonitorService`(`latest()`、`sampleNow()`、`checkUpstreamNow()`、`start()`、`stop()`)。`types.ts` はなく `service.ts` に定義している |
+| ルート               | `GET /api/monitor`                                                                                                                    |
+
+キオスク本体の CPU・メモリ・温度・ネットワークを一定間隔で取り、`monitor.sampled` で流す。追加のパッケージや外部コマンドは使わず、`node:os` と `/proc`・`/sys` を直接読む。
+
+| 値                                   | 読む先                                                                                                                                                |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CPU 使用率                           | `/proc/stat` の先頭行の前回との差(idle + iowait を空きとして数える)。`/proc` がなければ `os.cpus()`                                                   |
+| CPU の型番・コア数・ロードアベレージ | `os.cpus()`、`os.loadavg()`                                                                                                                           |
+| 温度                                 | `/sys/class/hwmon` の `coretemp` / `k10temp` / `zenpower` の `temp1_input`。なければ `/sys/class/thermal/thermal_zone*` の最高値。取れなければ `null` |
+| メモリ                               | `/proc/meminfo` の `MemTotal` と `MemAvailable`(なければ `MemFree`)。読めなければ `os.totalmem()` / `os.freemem()`                                    |
+| IP・MAC                              | `os.networkInterfaces()`                                                                                                                              |
+| リンクの状態・速度                   | `/sys/class/net/<名前>/operstate`、`speed`                                                                                                            |
+| 送受信量                             | `/proc/net/dev` の前回との差を秒で割る(カウンターが戻ったときは `null`)                                                                               |
+| 既定のゲートウェイ                   | `/proc/net/route`                                                                                                                                     |
+| 上流 API に届くか                    | 設定 `upstream.membersEndpoint`(メンバー一覧の URL)に `HEAD` を送る                                                                                   |
+
+- 状態を取る間隔は設定 `monitor.intervalSeconds`(取得の間隔、既定 3 秒)。毎回設定から読むので、変えれば次の回から反映される。
+- 名前が設定 `monitor.hiddenInterfaces`(表示しないネットワーク、既定 `lo, docker, br-, veth, virbr`)のどれかで始まるインターフェースは出さない。
+- 上流 API の確認は別の間隔(設定 `monitor.upstreamCheckSeconds`「上流 API に届くかを確かめる間隔」、既定 30 秒)で行う。URL が空なら `unconfigured`。`Authorization` に設定 `upstream.apiToken`(API トークン)を入れ、設定 `upstream.requestTimeoutMs`(タイムアウト、既定 10000 ミリ秒)で打ち切る。どの HTTP ステータスでも応答があれば `reachable`(応答までの時間と状態コードつき)、例外なら `unreachable`。結果は次に状態を取ったときの `network.upstream` に入る。`upstream.*` の設定を変えると、間隔を待たずにすぐ確かめ直す。
+- 2 つの間隔は `createLoop` で回す。終わってから次を予約し、タイマーはいつも 1 つだけにする。確かめている途中で設定を続けて変えても、途中の回は次を予約しない(ループが増えない)。古い接続先の結果があとから届いても、新しい結果を上書きしない。
+- コンテナの中で動かすと、`/proc/stat` と `/proc/meminfo` はホスト全体の値になるが、ネットワークはコンテナ自身のもの(ブリッジの IP)が見える。そのため本番では app を `network_mode: host` で動かしている(→ [本番機の導入と運用](../system/production.md))。
+- 画面での見せ方は [キオスクの運用](../system/kiosk-operations.md) にある。
+
+### realtime(WebSocket の配信)
+
+| 項目   | 内容                                                                         |
+| ------ | ---------------------------------------------------------------------------- |
+| 場所   | `apps/server/src/modules/realtime/`(`hub.ts`、`index.ts`、`routes.ts`)       |
+| 依存   | `bus`、`settings`(スナップショットを付けるため)、`members`(一覧を付けるため) |
+| 公開   | `RealtimeHub`(`add`、`remove`、`broadcast`)                                  |
+| ルート | `GET /api/events`(WebSocket)                                                 |
+
+- `createRealtimeModule` がイベントバスの 6 つのイベントを購読し、`ServerEvent` に直して `hub.broadcast` で全接続に送る。`settings.changed` には `settings.snapshot()`(秘密の値は伏せたもの)を、`members.changed` には `members.list()` で読み直した一覧を付ける。
+- `RealtimeHub` は接続中の WebSocket を `Set` で持つ。送信に失敗した接続は外す。
+- ルートは `hono/bun` の `upgradeWebSocket` で接続を受け、開いたら `add`、閉じた・エラーなら `remove` する。クライアントからのメッセージは読まない。
+- メッセージの形は [HTTP API と WebSocket](../api/http-api.md) にある。
+
+## 未実装のモジュール
+
+設計にはあるが、まだコードがないモジュール。計画の詳細は [設計方針](../overview/design-plan.md) にある。
+
+| モジュール | 予定している役割                                                                                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `upstream` | 上流 API とのつなぎ口。メンバーの全件同期(ローカルの Postgres にミラー)、Socket.IO での変更の受信、送信キュー(outbox)による状態と顔の送信 |
+| `host`     | 画面の点灯・消灯、再起動・電源断、定時再起動。実行先を `sway` / `mock` で切り替える                                                       |
+| `logs`     | イベントログを Postgres に保存し、設定画面から見られるようにする                                                                          |
+
+設定には `upstream.*`(上流 API)、`display.*`(画面)、`system.*`(システム)など、これらのモジュールが使う予定の項目がすでにある。今どの項目が使われていないかは [設定](../settings/settings.md) にある。
+
+## テストの方針
+
+- テストは `bun test`(`bun:test`)で書き、テストするファイルの隣に `*.test.ts` として置く。リポジトリのルートで `bun test` を実行すると全部が走る。DB・ネットワーク・VOICEVOX がなくても通るようにしている。
+- **service をテストする。** DB を使う部分は repository のインターフェースをメモリで実装したフェイクに差し替える。例: `apps/server/src/modules/settings/service.test.ts` の `memoryRepository`、`apps/server/src/modules/members/members.test.ts` の `memoryDb`(members・face・attendance の 3 つの repository をまとめてメモリで持ち、3 つのモジュールを一緒に確かめる)。
+- **設定はフェイクを渡す。** `settings.current()` が `DEFAULT_SETTINGS`(または一部を変えたもの)を返すだけのオブジェクトを作る(各テストの `fakeSettings`)。
+- **外とのやり取りは引数で差し替える。** `fetch` は VOICEVOX や取得元のふりをする関数(`tts/service.test.ts` の `fakeVoicevox` は呼ばれたパスと body を記録する)、`now` は自分で進める時計、monitor の `sources` は値を返すだけのオブジェクト(`fakeSources`)にする。vision は `mkdtemp` で作った一時ディレクトリを `dir` にし、`progressIntervalMs: 0` にして進み具合のイベントを毎回出させる。
+- **純粋な関数は切り出して直接テストする。** `/proc` の読み解きと使用率の計算(`monitor/compute.ts`)、zip の読み取り(`lib/zip.ts`)。
+- `apps/server/src/testing/` にはテストだけで使う道具を置く。今は `build-zip.ts`(無圧縮と deflate のファイルを含む zip をメモリで組み立てる)だけで、本番のコードからは import しない。
+- イベントは、テストの中でイベントバスを購読して配列に記録し、出た順番を確かめる。
+- HTTP のルートを通したテストは、`app.request()` で直接呼ぶ(`face/routes.test.ts`、`lib/kiosk-static.test.ts`)。Prisma を使う repository のテストはない。
+
+| テスト                                             | 確かめていること                                                                                                                                                                             |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/server/src/modules/settings/service.test.ts` | 保存とイベント、不正な値が 1 つでもあれば保存しない、初期値と同じなら行を消す、reset、壊れた保存値でも起動する、履歴とキオスクへ送る値でトークンを伏せる、伏せた値が戻ってきたら保存値を残す |
+| `apps/server/src/modules/members/members.test.ts`  | 追加時の初期状態、顔の正規化と入れ替え、いない人への登録、長さ 0 のベクトル、削除で顔も消える、状態の履歴                                                                                    |
+| `apps/server/src/modules/tts/service.test.ts`      | 話す声だけを返す、設定の値の当てはめ、キャッシュと古いものからの破棄、上限を下げたらすぐ減らす・0 なら使わない、待つ時間は 2 つの呼び出しを合わせて 1 回分、VOICEVOX に届かないときの例外    |
+| `apps/server/src/modules/face/routes.test.ts`      | すべて 0 のベクトルは 400 で断り、保存しない                                                                                                                                                 |
+| `apps/server/src/modules/vision/service.test.ts`   | 取得と 3 つの展開、そろっていれば取得しない、失敗の理由と再試行の時刻、zip にないとき、取得元が空のとき                                                                                      |
+| `apps/server/src/modules/monitor/monitor.test.ts`  | `/proc` の読み解き、2 回目の取得での使用率と通信速度、隠すインターフェース、上流 API への `HEAD`、設定を続けて変えてもループが 1 本、古い結果で上書きしない                                  |
+| `apps/server/src/lib/zip.test.ts`                  | 無圧縮と deflate の取り出し、zip でないときのエラー                                                                                                                                          |
+| `apps/server/src/lib/env.test.ts`                  | `HOST` の既定(`127.0.0.1`)、`KIOSK_DIST_DIR` の指定と空の扱い、不正な値で止まる                                                                                                              |
+| `apps/server/src/lib/kiosk-static.test.ts`         | 画面のパスで `index.html`、ビルドしたファイルの配信、API が先に答える、dist の外は 404、どの応答にも COOP/COEP                                                                               |
+
+型チェックは `bun run typecheck`、lint と整形は Biome(`bun run lint` / `bun run format`)で行う(→ [開発環境とコマンド](../system/development.md))。
+
+## 関連文書
+
+- [HTTP API と WebSocket](../api/http-api.md)
+- [データベース](database.md)
+- [設定](../settings/settings.md)
+- [効果音と読み上げ](../audio/sound-and-speech.md)
+- [ブラウザ内推論](../vision/inference.md)
+- [全体像](../overview/architecture.md)
+- [設計方針](../overview/design-plan.md)

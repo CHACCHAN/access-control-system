@@ -65,6 +65,26 @@
     filter: blur(0);
   }
 }
+/* 手の形のカウントダウン。ボタンの下の線を左から伸ばす */
+@keyframes gauge {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* 残り時間の線。満ちた状態から減っていく */
+@keyframes drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
 @keyframes fade {
   from {
     opacity: 0;
@@ -128,6 +148,9 @@ textarea {
 .display {
   font-feature-settings: "palt";
   letter-spacing: -0.01em;
+  /* 大きな見出しは、日本語の文節の切れ目で折り返し、行の長さをそろえる */
+  word-break: auto-phrase;
+  text-wrap: balance;
 }
 
 /* 設定でアニメーションを切ったとき、または OS で動きを減らしているとき */
@@ -138,6 +161,15 @@ textarea {
   animation: none !important;
   /* biome-ignore lint/complexity/noImportantStyles: 同上 */
   transition: none !important;
+}
+
+/* 残り時間の線は飾りではなく「いつ終わるか」を知らせるものなので、動きを止めても動かす */
+.time-gauge-fill {
+  animation: var(--gauge-animation);
+}
+[data-motion="off"] .time-gauge-fill {
+  /* biome-ignore lint/complexity/noImportantStyles: すべての動きを止める指定より優先するため */
+  animation: var(--gauge-animation) !important;
 }
 
 /* ボタンとスクロールバーの色。青地では白、白地(設定画面)では青で刷る */

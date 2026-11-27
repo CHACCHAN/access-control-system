@@ -1,4 +1,4 @@
-// ACS2.0 のデータモデル。全体像は docs/architecture.md 7 章。
+// ACS2.0 のデータモデル。表と列の説明は docs/server/database.md。
 
 generator client {
   provider = "prisma-client"
@@ -29,4 +29,60 @@ model SettingRevision {
 
   @@index([key, changedAt])
   @@map("setting_revisions")
+}
+
+enum AttendanceStatus {
+  present
+  away
+  left
+}
+
+/// キオスクに出すメンバー。上流とつながる前は、キオスクで追加した人だけを持つ。
+/// 上流とつながったら upstreamId でひも付ける(docs/architecture.md 6.1)。
+model Member {
+  id          String            @id @default(uuid()) @db.Uuid
+  /// 上流のメンバー ID。キオスクで追加した人は、ひも付けるまで NULL
+  upstreamId  String?           @unique
+  name        String
+  status      AttendanceStatus
+  /// 今の状態になった時刻
+  statusSince DateTime          @default(now())
+  iconUrl     String?
+  /// 上流から受け取った JSON そのもの
+  raw         Json?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  faces       FaceDescriptor[]
+  attendance  AttendanceEvent[]
+
+  @@map("members")
+}
+
+/// 照合に使う顔ベクトル(ArcFace w600k_r50 の 512 次元、L2 正規化済み)。1 人に複数持てる。
+model FaceDescriptor {
+  id        Int      @id @default(autoincrement())
+  memberId  String   @db.Uuid
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  vector    Float[]
+  /// local: キオスクで撮った / upstream: 上流から受け取った
+  source    String
+  createdAt DateTime @default(now())
+
+  @@index([memberId])
+  @@map("face_descriptors")
+}
+
+/// 在室状態の履歴
+model AttendanceEvent {
+  id       Int               @id @default(autoincrement())
+  memberId String            @db.Uuid
+  member   Member            @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  from     AttendanceStatus?
+  to       AttendanceStatus
+  /// tap / gesture / upstream
+  trigger  String
+  at       DateTime          @default(now())
+
+  @@index([memberId, at])
+  @@map("attendance_events")
 }

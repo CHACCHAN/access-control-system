@@ -1,0 +1,46 @@
+#!/bin/sh
+# キオスクの画面を開く。Sway の設定(/etc/acs/sway.config)から起動する。/usr/local/bin/acs-kiosk に置く。
+# app のヘルスチェックが通るまで待ってから Chromium をキオスクモードで開き、閉じたり落ちたりしたら開き直す。
+set -u
+
+BASE_URL="${ACS_BASE_URL:-http://127.0.0.1:3000}"
+PROFILE_DIR="${HOME}/.config/chromium"
+LOG_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/acs"
+mkdir -p "$LOG_DIR"
+
+log() {
+  echo "$(date '+%F %T') $*" >>"$LOG_DIR/kiosk.log"
+}
+
+while :; do
+  # 起動直後はコンテナ(マイグレーションを含む)が立ち上がるまで時間がかかる
+  until curl -fsS -o /dev/null --max-time 3 "$BASE_URL/api/health"; do
+    sleep 2
+  done
+
+  # 前回が電源断や強制終了だったとき、「ページを復元」の吹き出しを出さないようにする
+  prefs="$PROFILE_DIR/Default/Preferences"
+  if [ -f "$prefs" ]; then
+    sed -i 's/"exited_cleanly":false/"exited_cleanly":true/; s/"exit_type":"[^"]*"/"exit_type":"Normal"/' "$prefs"
+  fi
+
+  log "Chromium を開きます: $BASE_URL/kiosk"
+  chromium \
+    --kiosk \
+    --ozone-platform=wayland \
+    --user-data-dir="$PROFILE_DIR" \
+    --autoplay-policy=no-user-gesture-required \
+    --noerrdialogs \
+    --hide-crash-restore-bubble \
+    --disable-session-crashed-bubble \
+    --no-first-run \
+    --no-default-browser-check \
+    --password-store=basic \
+    --disable-pinch \
+    --overscroll-history-navigation=0 \
+    --disable-features=Translate \
+    --check-for-update-interval=31536000 \
+    "$BASE_URL/kiosk" >>"$LOG_DIR/chromium.log" 2>&1
+  log "Chromium が終了しました(終了コード $?)。開き直します"
+  sleep 3
+done

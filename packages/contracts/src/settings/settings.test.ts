@@ -36,7 +36,28 @@ describe("settings schema", () => {
 
   test("入れ子の項目は足りない部分を初期値で補う", () => {
     const { settings } = resolveSettings({ "gesture.statusMap": { rock: "none" } });
-    expect(settings.gesture.statusMap).toEqual({ rock: "none", scissors: "away", paper: "left" });
+    expect(settings.gesture.statusMap).toEqual({
+      rock: "none",
+      scissors: "away",
+      paper: "left",
+      thumbsUp: "none",
+    });
+  });
+
+  test("ボタンの文字と状態の表示名は空にできない", () => {
+    for (const key of [
+      "confirmText.reject",
+      "registerText.start",
+      "registerText.retake",
+    ] as const) {
+      expect(getFieldSchema(key).safeParse("").success, key).toBe(false);
+      expect(getFieldSchema(key).safeParse("  ").success, key).toBe(false);
+    }
+    // 空にするとボタンごと出さない項目は、空を許す
+    expect(getFieldSchema("registerText.back").safeParse("").success).toBe(true);
+    const labels = getFieldSchema("status.labels").safeParse({ present: "" });
+    expect(labels.success).toBe(false);
+    if (!labels.success) expect(labels.error.issues[0]?.message).toBe("空にできません");
   });
 
   test("不正な値と知らないキーは捨てて初期値に戻す", () => {

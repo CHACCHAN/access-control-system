@@ -2,6 +2,7 @@ import { z } from "zod";
 import { settingsSections } from "./sections";
 
 export { defineSection, type SectionDefinition, type SectionInfo } from "./define";
+export { TTS_TEXT_MAX_LENGTH } from "./limits";
 export { settingsSections };
 
 type Sections = typeof settingsSections;
@@ -83,11 +84,43 @@ export function getSettingValue(settings: Settings, key: SettingKey): unknown {
   return (settings[section] as Record<string, unknown>)[field];
 }
 
+// ---- 秘密の値 ----
+
+/**
+ * 秘密の値(meta の secret)の代わりにキオスクへ送る文字列。値が入っていることの印でもある。
+ * 保存するときにこの文字列がそのまま戻ってきたら「変えない」とみなす
+ */
+export const SECRET_MASK = "********";
+
+/** 秘密の値の項目(meta に secret: true を付けたもの) */
+export const SECRET_KEYS: SettingKey[] = SETTING_KEYS.filter(
+  (key) => getFieldSchema(key).meta()?.secret === true,
+);
+
+export function isSecretKey(key: string): key is SettingKey {
+  return (SECRET_KEYS as string[]).includes(key);
+}
+
+/**
+ * キオスクへ送る形にする。秘密の値は、空でなければ SECRET_MASK に置き換える
+ * (空のままなら「まだ入れていない」と分かるようにする)。元の settings は変えない
+ */
+export function maskSecrets(settings: Settings): Settings {
+  const masked: Record<string, Record<string, unknown>> = { ...settings };
+  for (const key of SECRET_KEYS) {
+    const [section, field] = splitSettingKey(key);
+    const value = masked[section]?.[field];
+    if (value === "" || value === undefined) continue;
+    masked[section] = { ...masked[section], [field]: SECRET_MASK };
+  }
+  return masked as Settings;
+}
+
 // ---- API ----
 
 /** GET /api/settings の応答 */
 export interface SettingsSnapshot {
-  /** 初期値と上書き値を合わせた、今有効な設定 */
+  /** 初期値と上書き値を合わせた、今有効な設定。秘密の値は SECRET_MASK に伏せてある(maskSecrets) */
   values: Settings;
   /** 初期値から変更されているキー */
   overridden: SettingKey[];

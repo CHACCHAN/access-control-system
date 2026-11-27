@@ -1,0 +1,28 @@
+# prod/Dockerfile のビルドに送らないもの(リポジトリのルートを context にする)。
+# 依存関係とビルドの成果物はイメージの中で作り直す
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+apps/server/src/generated
+
+# データ・モデル・秘密
+.devcontainer/data
+apps/server/data
+prod/data
+prod/backups
+**/*.onnx
+**/.env
+**/.env.*
+!**/.env.example
+
+# イメージに要らないもの
+.git
+.github
+.devcontainer
+.vscode
+.idea
+.claude
+.codex
+docs
+**/*.log
+**/*.test.ts

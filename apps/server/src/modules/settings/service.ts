@@ -1,8 +1,11 @@
 import {
   getFieldSchema,
   getSettingValue,
+  isSecretKey,
   isSettingKey,
+  maskSecrets,
   resolveSettings,
+  SECRET_MASK,
   type SettingKey,
   type Settings,
   type SettingsErrors,
@@ -13,12 +16,6 @@ import { z } from "zod";
 import type { EventBus } from "../../lib/event-bus";
 import type { SettingChange, SettingsRepository } from "./repository";
 import type { SettingsService } from "./types";
-
-const SECRET_MASK = "********";
-
-function isSecret(key: string): boolean {
-  return isSettingKey(key) && getFieldSchema(key).meta()?.ui === "secret";
-}
 
 /** zod の出力はスキーマ順にキーが並ぶので、JSON 文字列で比較できる */
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -31,6 +28,8 @@ export async function createSettingsService(deps: {
 
   let overrides: Record<string, unknown> = {};
   let settings: Settings;
+  /** キオスクへ送る形(秘密の値を伏せたもの)。読み直すたびに作り直す */
+  let publicSettings: Settings;
 
   async function reload() {
     const loaded = await repository.loadOverrides();
@@ -44,12 +43,14 @@ export async function createSettingsService(deps: {
       Object.entries(loaded).filter(([key]) => !resolved.invalidKeys.includes(key)),
     );
     settings = resolved.settings;
+    publicSettings = maskSecrets(settings);
   }
 
   await reload();
 
+  // GET /api/settings と WebSocket の settings.changed で送る形。秘密の値は伏せる
   const snapshot = (): SettingsSnapshot => ({
-    values: settings,
+    values: publicSettings,
     overridden: Object.keys(overrides) as SettingKey[],
   });
 
@@ -62,7 +63,13 @@ export async function createSettingsService(deps: {
       if (!parsedPatch.success) {
         return { ok: false, errors: { _: z.prettifyError(parsedPatch.error) } };
       }
-      const { set, reset } = parsedPatch.data;
+      const { reset } = parsedPatch.data;
+      // キオスクは秘密の値を伏せた形でしか知らない。伏せたままの値が戻ってきたら、保存してある値を残す
+      const set = Object.fromEntries(
+        Object.entries(parsedPatch.data.set).filter(
+          ([key, value]) => !(isSecretKey(key) && value === SECRET_MASK),
+        ),
+      );
       const errors: SettingsErrors = {};
       const changes: SettingChange[] = [];
 
@@ -110,7 +117,7 @@ export async function createSettingsService(deps: {
       const rows = await repository.listRevisions(limit);
       return rows.map((row) => {
         const mask = (value: unknown) =>
-          value === null || !isSecret(row.key) ? value : SECRET_MASK;
+          value === null || !isSecretKey(row.key) ? value : SECRET_MASK;
         return {
           id: row.id,
           key: row.key,

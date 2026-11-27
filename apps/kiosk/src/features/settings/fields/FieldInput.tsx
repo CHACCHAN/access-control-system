@@ -1,4 +1,6 @@
 import type { FieldNode } from "../schemaForm";
+import { SecretInput } from "./SecretInput";
+import { SpeakerSelect } from "./SpeakerSelect";
 
 interface Props {
   node: FieldNode;
@@ -36,6 +38,8 @@ export function FieldInput({ node, value, onChange, id }: Props) {
     }
 
     case "number": {
+      if (node.ui === "ttsSpeaker")
+        return <SpeakerSelect id={id} value={value} onChange={onChange} />;
       const num = typeof value === "number" ? value : 0;
       return (
         <div className="flex items-center gap-4">
@@ -67,6 +71,7 @@ export function FieldInput({ node, value, onChange, id }: Props) {
     }
 
     case "string": {
+      if (node.secret) return <SecretInput id={id} value={value} onChange={onChange} />;
       const text = String(value ?? "");
       if (node.ui === "textarea") {
         return (
@@ -101,14 +106,7 @@ export function FieldInput({ node, value, onChange, id }: Props) {
           </div>
         );
       }
-      const type =
-        node.ui === "secret"
-          ? "password"
-          : node.ui === "time"
-            ? "time"
-            : node.ui === "url"
-              ? "url"
-              : "text";
+      const type = node.ui === "time" ? "time" : node.ui === "url" ? "url" : "text";
       return (
         <input
           id={id}

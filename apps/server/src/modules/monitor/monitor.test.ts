@@ -12,7 +12,7 @@ import {
   parseProcStat,
   perSecond,
 } from "./compute";
-import { createMonitorService } from "./service";
+import { createLoop, createMonitorService } from "./service";
 import type { MonitorSources } from "./sources";
 
 describe("compute", () => {
@@ -188,4 +188,120 @@ describe("monitor service", () => {
       error: "connect ECONNREFUSED",
     });
   });
+
+  test("確かめている途中に設定を続けて変えても、上流の確認のループは 1 本だけ", async () => {
+    const settings = fakeSettings((s) => {
+      s.upstream.membersEndpoint = "https://upstream.example/members";
+    });
+    // 次の確認を予約するときだけ間隔を読むので、読んだ回数 = 予約したタイマーの数
+    let scheduled = 0;
+    const monitorSettings = settings.current().monitor;
+    Object.defineProperty(monitorSettings, "upstreamCheckSeconds", {
+      get: () => {
+        scheduled += 1;
+        return 30;
+      },
+    });
+    const pending = deferredFetch();
+    const bus = new EventBus();
+    const monitor = createMonitorService({
+      settings,
+      bus,
+      sources: fakeSources(),
+      fetch: pending.fetch,
+    });
+
+    monitor.start();
+    await flush();
+    expect(pending.calls).toHaveLength(1);
+    // 1 回目の確認が終わる前に、上流の設定を 2 回変える
+    await bus.emit("settings.changed", { keys: ["upstream.apiToken"] });
+    await bus.emit("settings.changed", { keys: ["upstream.membersEndpoint"] });
+    // 上流と関係のない設定では確かめ直さない
+    await bus.emit("settings.changed", { keys: ["sound.volume"] });
+    expect(pending.calls).toHaveLength(3);
+
+    pending.resolveAll();
+    await flush();
+    expect(scheduled).toBe(1);
+    monitor.stop();
+  });
+
+  test("古い接続先の結果が後から届いても、新しい結果を上書きしない", async () => {
+    const settings = fakeSettings((s) => {
+      s.upstream.membersEndpoint = "https://old.example/members";
+    });
+    const pending = deferredFetch();
+    const monitor = createMonitorService({
+      settings,
+      bus: new EventBus(),
+      sources: fakeSources(),
+      fetch: pending.fetch,
+    });
+
+    const oldCheck = monitor.checkUpstreamNow();
+    settings.current().upstream.membersEndpoint = "https://new.example/members";
+    const newCheck = monitor.checkUpstreamNow();
+    await flush();
+    pending.resolve(1, 204);
+    await newCheck;
+    pending.resolve(0, 500);
+    await oldCheck;
+
+    const sample = await monitor.sampleNow();
+    expect(sample.network.upstream).toMatchObject({ status: "reachable", httpStatus: 204 });
+  });
 });
+
+describe("createLoop", () => {
+  test("途中で runNow しても次の予約は 1 つだけ。stop のあとは予約しない", async () => {
+    const tasks: (() => void)[] = [];
+    let scheduled = 0;
+    const loop = createLoop(
+      () => new Promise<void>((resolve) => tasks.push(resolve)),
+      () => {
+        scheduled += 1;
+        return 60_000;
+      },
+    );
+
+    loop.start();
+    loop.start(); // 2 回目の start は何もしない
+    loop.runNow();
+    loop.runNow();
+    expect(tasks).toHaveLength(3);
+    for (const resolve of tasks) resolve();
+    await flush();
+    expect(scheduled).toBe(1);
+
+    // 走っている途中で止めたら、終わっても次を予約しない
+    loop.runNow();
+    loop.stop();
+    tasks.at(-1)?.();
+    await flush();
+    expect(scheduled).toBe(1);
+    // 止めたあとの runNow は何もしない
+    loop.runNow();
+    expect(tasks).toHaveLength(4);
+  });
+});
+
+/** 応答を手で返す fetch。呼ばれた順に resolve(番号) で返す */
+function deferredFetch() {
+  const calls: { url: string; respond: (status: number) => void }[] = [];
+  const fetch = ((url: string) =>
+    new Promise<Response>((resolve) => {
+      calls.push({ url, respond: (status) => resolve(new Response(null, { status })) });
+    })) as unknown as typeof globalThis.fetch;
+  return {
+    calls,
+    fetch,
+    resolve: (index: number, status = 200) => calls[index]?.respond(status),
+    resolveAll: () => {
+      for (const call of calls) call.respond(200);
+    },
+  };
+}
+
+/** 待っている Promise の続きを走らせる */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));

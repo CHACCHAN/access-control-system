@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createProgram, fitCanvas, uniforms } from "../../shared/gl/program";
 import type { Rgb } from "../../shared/theme/color";
 import { atmosphere } from "./atmosphere";
@@ -110,13 +110,38 @@ export function ParticleField({ count, speed, color, motion }: Props) {
   // 描画ループからは最新の値だけを読む(値が変わってもループを作り直さない)
   const live = useRef({ count, speed, color });
   live.current = { count, speed, color };
+  /** WebGL のコンテキストが戻るたびに増やし、資源を作り直す */
+  const [restored, setRestored] = useState(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    const gl = canvas?.getContext("webgl2", { alpha: true, premultipliedAlpha: true });
-    if (!canvas || !gl) return;
-    const program = createProgram(gl, VERTEX, FRAGMENT);
-    if (!program) return;
+    if (!canvas) return;
+    let lost = false;
+    let frame = 0;
+
+    // コンテキストを失ったら描くのをやめ、戻ったら作り直す
+    const onLost = (event: Event) => {
+      event.preventDefault();
+      lost = true;
+      cancelAnimationFrame(frame);
+      console.warn("[particles] WebGL のコンテキストを失いました。戻るまで粒子を出しません");
+    };
+    const onRestored = () => setRestored((n) => n + 1);
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", onRestored);
+    const unlisten = () => {
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
+    };
+
+    // WebGL2 が使えなければ粒子は出さない(画面のほかの部分はそのまま動く)
+    const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true });
+    const program = gl && !gl.isContextLost() ? createProgram(gl, VERTEX, FRAGMENT) : null;
+    if (!gl || !program) {
+      if (!gl) console.warn("[particles] WebGL2 を使えないので、粒子を出しません");
+      return unlisten;
+    }
+    if (restored > 0) console.info("[particles] WebGL のコンテキストが戻りました");
     const u = uniforms(gl, program, UNIFORMS);
     const vao = gl.createVertexArray();
 
@@ -125,9 +150,9 @@ export function ParticleField({ count, speed, color, motion }: Props) {
     let drift = 0;
     let focusAmt = 0;
     let focus = { x: 0, y: 0, r: 0 };
-    let frame = 0;
 
     const draw = (now: number) => {
+      if (lost) return;
       const { count, speed, color } = live.current;
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
@@ -175,11 +200,14 @@ export function ParticleField({ count, speed, color, motion }: Props) {
     frame = requestAnimationFrame(draw);
 
     return () => {
+      unlisten();
       cancelAnimationFrame(frame);
+      // 失ったコンテキストの資源はもう無効なので消さない
+      if (lost || gl.isContextLost()) return;
       gl.deleteProgram(program);
       gl.deleteVertexArray(vao);
     };
-  }, [motion]);
+  }, [motion, restored]);
 
   return <canvas ref={canvasRef} className="pointer-events-none fixed inset-0 z-40 size-full" />;
 }

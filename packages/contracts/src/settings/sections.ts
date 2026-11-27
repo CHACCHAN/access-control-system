@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ATTENDANCE_STATUSES } from "../attendance";
 import { defineSection } from "./define";
+import { TTS_TEXT_MAX_LENGTH } from "./limits";
 
 /**
  * 設定項目の定義。ここに項目を足すと、設定画面・保存・検証・変更通知のすべてに反映される。
@@ -13,24 +14,32 @@ const gestureTarget = z.enum([...ATTENDANCE_STATUSES, "none"]).meta({
   enumLabels: { ...statusLabels, none: "割り当てなし" },
 });
 
-const statusText = (title: string, description: string, defaults: Record<string, string>) =>
-  z
+/**
+ * 状態ごとの文。required なら空を許さない(ボタンの文字に使うものなど)。
+ * maxLength を渡すと、1 つの文の長さに上限を付ける
+ */
+const statusText = (
+  title: string,
+  description: string,
+  defaults: Record<string, string>,
+  required = false,
+  maxLength?: number,
+) => {
+  const field = (label: string, fallback: string) => {
+    const base = required ? z.string().trim().min(1, "空にできません") : z.string();
+    return (maxLength === undefined ? base : base.max(maxLength))
+      .default(fallback)
+      .meta({ title: label });
+  };
+  return z
     .object({
-      present: z
-        .string()
-        .default(defaults.present ?? "")
-        .meta({ title: "在室" }),
-      away: z
-        .string()
-        .default(defaults.away ?? "")
-        .meta({ title: "外出" }),
-      left: z
-        .string()
-        .default(defaults.left ?? "")
-        .meta({ title: "帰宅" }),
+      present: field("在室", defaults.present ?? ""),
+      away: field("外出", defaults.away ?? ""),
+      left: field("帰宅", defaults.left ?? ""),
     })
     .prefault({})
     .meta({ title, description });
+};
 
 /** 写真の初期値。キオスクに同梱したパブリックドメインの写真(出典は apps/kiosk/public/photos/CREDITS.md) */
 const DEFAULT_PHOTOS = [
@@ -48,6 +57,16 @@ const text = (title: string, description: string, fallback: string, ui?: "textar
     .default(fallback)
     .meta({ title, ...(description ? { description } : {}), ...(ui ? { ui } : {}) });
 
+/** ボタンに出す文言。空にするとボタンが空白になるので、空を許さない */
+const buttonText = (title: string, description: string, fallback: string) =>
+  z
+    .string()
+    .trim()
+    .min(1, "ボタンの文言は空にできません")
+    .max(40)
+    .default(fallback)
+    .meta({ title, ...(description ? { description } : {}) });
+
 const colorField = (title: string, description: string, fallback: string) =>
   z
     .string()
@@ -59,7 +78,12 @@ export const settingsSections = {
   status: defineSection(
     { title: "在室状態", description: "状態の表示名と、上流 API とやり取りする値" },
     {
-      labels: statusText("表示名", "画面に出す状態の名前", statusLabels),
+      labels: statusText(
+        "表示名",
+        "画面に出す状態の名前。本人確認の画面のボタンの文字にもなるので、空にはできない",
+        statusLabels,
+        true,
+      ),
       upstreamValues: statusText(
         "上流での値",
         "上流 API がこの状態を表すのに使っている文字列",
@@ -92,7 +116,7 @@ export const settingsSections = {
       apiToken: z.string().default("").meta({
         title: "API トークン",
         description: "Authorization ヘッダーにそのまま入れる(例: Bearer xxxx)",
-        ui: "secret",
+        secret: true,
       }),
       requestTimeoutMs: z.number().int().min(1000).max(60000).default(10000).meta({
         title: "タイムアウト",
@@ -129,6 +153,200 @@ export const settingsSections = {
         ui: "slider",
         step: 0.01,
       }),
+      maxFaces: z.number().int().min(1).max(5).default(3).meta({
+        title: "一度に照合する顔の数",
+        description:
+          "大きく映っている顔から順に、この数まで照合する。前の人がまだ映っていても、後ろの人に気づける。重いときは減らす",
+        unit: "人",
+      }),
+      intervalMs: z.number().int().min(100).max(5000).default(400).meta({
+        title: "照合の間隔",
+        description: "短くすると早く気づくが、CPU を多く使う",
+        unit: "ミリ秒",
+        step: 50,
+      }),
+      stableFrames: z.number().int().min(1).max(10).default(2).meta({
+        title: "連続一致の回数",
+        description: "同じ人とこの回数続けて一致したら、本人確認の画面を出す",
+        unit: "回",
+      }),
+      repeatCooldownSeconds: z.number().int().min(0).max(3600).default(3).meta({
+        title: "状態を入れたあと、同じ人を呼ばない時間",
+        description:
+          "状態を変えたあと、この時間がたてば同じ人でもまた本人確認を出す。ほかの人はすぐに認識する",
+        unit: "秒",
+        step: 1,
+      }),
+      rejectCooldownSeconds: z.number().int().min(0).max(3600).default(30).meta({
+        title: "「ちがいます」のあと、その人を呼ばない時間",
+        description:
+          "「ちがいます」を押したときや、選ばれないまま時間切れになったとき、この時間はその人の本人確認を出さない。映っている顔を同じ人と取り違え続けないため",
+        unit: "秒",
+        step: 5,
+      }),
+      confirmTimeoutSeconds: z.number().int().min(5).max(300).default(20).meta({
+        title: "本人確認を閉じるまでの時間",
+        description: "本人確認の画面でこの時間なにも選ばれなければ、待ち受けに戻る",
+        unit: "秒",
+        step: 5,
+      }),
+      confirmLeaveSeconds: z.number().min(0).max(60).default(4).meta({
+        title: "人がいなくなったら閉じるまでの時間",
+        description:
+          "本人確認の画面で、カメラに顔が映らなくなってからこの時間がたったら閉じる。0 にすると閉じない",
+        unit: "秒",
+        step: 0.5,
+      }),
+      switchToNewFace: z.boolean().default(true).meta({
+        title: "別の人が来たら切り替える",
+        description: "本人確認の画面を出している間に別の人を認識したら、その人の確認に切り替える",
+      }),
+    },
+  ),
+
+  camera: defineSection(
+    {
+      title: "カメラ",
+      description: "カメラから受け取る映像の大きさと、カメラが使えないときに開き直す間隔",
+    },
+    {
+      width: z.number().int().min(160).max(3840).default(640).meta({
+        title: "映像の横幅",
+        description:
+          "カメラに求める映像の大きさ。カメラが対応していなければ近い大きさになる。大きくすると細かく映るが、表示と顔認識が重くなる。保存するとカメラを開き直す",
+        unit: "px",
+        step: 8,
+      }),
+      height: z.number().int().min(120).max(2160).default(480).meta({
+        title: "映像の高さ",
+        description: "横幅と組にして、カメラに求める映像の大きさを決める",
+        unit: "px",
+        step: 8,
+      }),
+      retrySeconds: z.number().min(1).max(600).default(5).meta({
+        title: "開き直すまでの間隔",
+        description:
+          "カメラを開けなかったときと、途中で抜けたり映像が止まったりしたとき、この時間をおいて開き直す",
+        unit: "秒",
+        step: 1,
+      }),
+    },
+  ),
+
+  vision: defineSection(
+    {
+      title: "顔と手のモデル",
+      description:
+        "顔の検出と照合、手の形の判定に使うモデル。サーバーは起動時にモデルがなければ取得元から取ってくる",
+    },
+    {
+      modelArchiveUrl: z
+        .string()
+        .default("https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip")
+        .meta({
+          title: "モデルの取得元",
+          description:
+            "InsightFace の buffalo_l の zip。det_10g・2d106det・w600k_r50 の 3 つだけを取り出す。非商用ライセンスなので配布はしない",
+          ui: "url",
+        }),
+      palmModelUrl: z
+        .string()
+        .default(
+          "https://github.com/opencv/opencv_zoo/raw/main/models/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx",
+        )
+        .meta({
+          title: "手のひら検出のモデルの取得元",
+          description: "OpenCV Zoo の palm_detection_mediapipe_2023feb.onnx(Apache 2.0)",
+          ui: "url",
+        }),
+      handposeModelUrl: z
+        .string()
+        .default(
+          "https://github.com/opencv/opencv_zoo/raw/main/models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx",
+        )
+        .meta({
+          title: "指の位置のモデルの取得元",
+          description: "OpenCV Zoo の handpose_estimation_mediapipe_2023feb.onnx(Apache 2.0)",
+          ui: "url",
+        }),
+      downloadRetrySeconds: z.number().int().min(10).max(86400).default(300).meta({
+        title: "取得に失敗したときの再試行の間隔",
+        unit: "秒",
+        step: 10,
+      }),
+      threads: z.number().int().min(1).max(16).default(4).meta({
+        title: "推論に使うスレッド数",
+        description: "CPU のコア数を目安にする。保存すると顔認識を準備し直して切り替える",
+        unit: "本",
+      }),
+      restartSeconds: z.number().int().min(1).max(3600).default(30).meta({
+        title: "顔認識が止まったときに準備し直すまでの時間",
+        description:
+          "モデルの読み込みに失敗したときや、顔認識の処理が止まったとき、この時間をおいて自動で準備し直す",
+        unit: "秒",
+        step: 5,
+      }),
+      detectionSize: z
+        .enum(["320", "480", "640"])
+        .default("320")
+        .meta({
+          title: "顔検出の解像度",
+          description: "大きくすると遠くの顔も見つかるが、重くなる",
+          enumLabels: { "320": "320 px", "480": "480 px", "640": "640 px" },
+        }),
+      detectionScore: z.number().min(0.2).max(0.95).default(0.5).meta({
+        title: "顔とみなす確からしさ",
+        description: "高くすると、顔でないものを顔と間違えにくくなる",
+        ui: "slider",
+        step: 0.05,
+      }),
+    },
+  ),
+
+  registration: defineSection(
+    { title: "顔の登録", description: "キオスクで人を追加し、顔を撮って登録するときの動き" },
+    {
+      sampleCount: z.number().int().min(1).max(10).default(5).meta({
+        title: "撮る枚数",
+        description: "1 人につき、この枚数の顔を撮って登録する。多いほど認識が安定する",
+        unit: "枚",
+      }),
+      sampleIntervalMs: z.number().int().min(100).max(3000).default(350).meta({
+        title: "撮る間隔",
+        unit: "ミリ秒",
+        step: 50,
+      }),
+      maxTurn: z.number().min(0.05).max(0.6).default(0.25).meta({
+        title: "顔の向きの許容",
+        description: "正面からどれだけ横を向いていても撮るか。小さくすると正面だけを撮る",
+        ui: "slider",
+        step: 0.01,
+      }),
+      bystanderRatio: z.number().min(0).max(1).default(0.6).meta({
+        title: "ほかの人として数える顔の大きさ",
+        description:
+          "「顔認識 › 顔の最小サイズ」にこの割合を掛けた大きさ以上の顔が 2 つ以上映っていたら、撮らずに「1 人だけにしてください」と出す。下げると、後ろの小さな顔にも気づく。0 にすると、見つけた顔をすべて数える",
+        ui: "slider",
+        step: 0.05,
+      }),
+      checkDuplicate: z.boolean().default(true).meta({
+        title: "ほかの人と同じ顔なら知らせる",
+        description: "撮った顔が別の人として登録済みなら、そのまま登録してよいかを聞く",
+      }),
+      initialStatus: z.enum(ATTENDANCE_STATUSES).default("left").meta({
+        title: "追加した人の最初の状態",
+        enumLabels: statusLabels,
+      }),
+      idleTimeoutSeconds: z.number().int().min(10).max(600).default(90).meta({
+        title: "操作がないときに戻るまでの時間",
+        description: "登録の画面でこの時間なにもしなければ、待ち受けの画面に戻る",
+        unit: "秒",
+        step: 5,
+      }),
+      doneReturnSeconds: z.number().int().min(1).max(60).default(5).meta({
+        title: "登録できたあと戻るまでの時間",
+        unit: "秒",
+      }),
     },
   ),
 
@@ -141,9 +359,13 @@ export const settingsSections = {
           rock: gestureTarget.default("present").meta({ title: "グー" }),
           scissors: gestureTarget.default("away").meta({ title: "チョキ" }),
           paper: gestureTarget.default("left").meta({ title: "パー" }),
+          thumbsUp: gestureTarget.default("none").meta({ title: "親指を上" }),
         })
         .prefault({})
-        .meta({ title: "ジェスチャーの割り当て" }),
+        .meta({
+          title: "ジェスチャーの割り当て",
+          description: "親指を下に向けた形は「ちがいます」に使うので、ここでは割り当てない",
+        }),
       pollIntervalMs: z.number().int().min(100).max(5000).default(700).meta({
         title: "判定の間隔",
         unit: "ミリ秒",
@@ -159,17 +381,66 @@ export const settingsSections = {
         description: "0 にするとすぐに確定する",
         unit: "秒",
       }),
+      missTolerance: z.number().int().min(0).max(10).default(2).meta({
+        title: "手を見失っても続ける回数",
+        description:
+          "カウントダウンの最中や手を見せている間に、手の検出がこの回数まで続けて途切れても、手を出したままとみなす。検出のちらつきで取り消さないため。0 にすると、1 回見失っただけで取り消す",
+        unit: "回",
+      }),
+      palmScore: z.number().min(0.1).max(0.95).default(0.6).meta({
+        title: "手のひらとみなす確からしさ",
+        description: "高くすると、手でないものを手と間違えにくくなる",
+        ui: "slider",
+        step: 0.05,
+      }),
+      handConfidence: z.number().min(0.1).max(0.99).default(0.8).meta({
+        title: "指の位置を信じる確からしさ",
+        description: "これより自信のない手は、形を判定しない",
+        ui: "slider",
+        step: 0.05,
+      }),
+      fingerRatio: z.number().min(1).max(2).default(1.1).meta({
+        title: "指が伸びているとみなす割合",
+        description:
+          "指先が、手首から見て途中の関節よりこの倍率以上遠ければ伸びているとみなす。上げると、しっかり伸ばさないと判定しない",
+        ui: "slider",
+        step: 0.05,
+      }),
+      thumbMargin: z.number().min(0).max(1).default(0.25).meta({
+        title: "親指の上下とみなす傾き",
+        description:
+          "親指の先が、手首から手の大きさのこの割合以上 上下に離れていたら、上向き・下向きとみなす",
+        ui: "slider",
+        step: 0.05,
+      }),
       rejectByThumbsDown: z.boolean().default(true).meta({
         title: "親指を下に向けて「ちがう」にする",
         description: "本人確認で別人だったときに、手で否定できるようにする",
+      }),
+      pauseConfirmTimeout: z.boolean().default(true).meta({
+        title: "手を見せている間は確認画面を閉じない",
+        description:
+          "本人確認の画面で手が見えている間は、自動で閉じるまでの時間を止め、手を下ろしたら続きから数える",
       }),
     },
   ),
 
   display: defineSection(
-    { title: "画面", description: "人がいないときの減光と消灯" },
     {
-      dimEnabled: z.boolean().default(true).meta({ title: "人がいないとき暗くする" }),
+      title: "画面",
+      description:
+        "人がいないときの減光と消灯、お知らせの表示。減光と消灯は本番機の画面の操作を作るまで効かない(未実装)",
+    },
+    {
+      noticeSeconds: z.number().int().min(1).max(60).default(8).meta({
+        title: "お知らせを出しておく時間",
+        description: "状態を記録できなかったときなどに、画面の下に出すお知らせ",
+        unit: "秒",
+      }),
+      dimEnabled: z.boolean().default(false).meta({
+        title: "人がいないとき暗くする",
+        description: "未実装。今はオンにしても変わらない",
+      }),
       dimAfterSeconds: z.number().int().min(1).max(600).default(10).meta({
         title: "暗くするまでの時間",
         unit: "秒",
@@ -179,7 +450,10 @@ export const settingsSections = {
         ui: "slider",
         step: 0.05,
       }),
-      screenOffEnabled: z.boolean().default(true).meta({ title: "一定時間で画面を消す" }),
+      screenOffEnabled: z
+        .boolean()
+        .default(false)
+        .meta({ title: "一定時間で画面を消す", description: "未実装。今はオンにしても変わらない" }),
       screenOffMinutes: z.number().int().min(1).max(240).default(10).meta({
         title: "画面を消すまでの時間",
         unit: "分",
@@ -220,6 +494,109 @@ export const settingsSections = {
       }),
       sinceSuffix: text("時刻のあとの言葉", "「08:52 から」の「から」", "から"),
       countUnit: text("人数の単位", "「6 人」の「人」", "人"),
+      registerButton: text("顔の登録ボタン", "右上に出す。押すと顔の登録の画面に移る", "顔を登録"),
+      modelsPreparing: text(
+        "モデルの準備中",
+        "顔認識のモデルを取得・読み込みしている間、カメラ映像の左下に出す",
+        "顔認識の準備をしています",
+      ),
+      modelsFailed: text(
+        "モデルが使えないとき",
+        "",
+        "顔認識のモデルを用意できません。設定の「顔と手のモデル」を確かめてください",
+      ),
+      unknownFace: text(
+        "知らない顔のとき",
+        "顔は見えたが、登録された誰とも一致しないときに出す",
+        "まだ登録されていない顔です",
+      ),
+      heldFace: text(
+        "状態を入れたばかりの人",
+        "続けて呼ばない時間の人が映っているときに出す。{name} は名前、{status} は今の状態",
+        "{name}さんは{status}です",
+      ),
+      attendanceFailed: text(
+        "状態を記録できなかったとき",
+        "画面の下にお知らせとして出す。{name} は名前、{status} は選んだ状態",
+        "{name}さんを「{status}」にできませんでした。サーバーとの接続を確かめてください",
+      ),
+    },
+  ),
+
+  registerText: defineSection(
+    {
+      title: "文言: 顔の登録",
+      description:
+        "顔の登録の画面に出す文。{name} は選んだ人の名前に、{count} は数に置き換わる。空にすると、その文は出さない(戻る・追加・人を消すのボタンは、空にするとボタンごと出さない。ほかのボタンの文は空にできない)",
+    },
+    {
+      title: text("画面の見出し", "左上に出す", "顔の登録"),
+      back: text("戻るボタン", "", "やめて戻る"),
+      pickLead: text("人を選ぶときの呼びかけ", "", "だれの顔を\n登録しますか", "textarea"),
+      pickHint: text(
+        "人を選ぶときの補足",
+        "",
+        "一覧から選ぶか、名前を入れて新しく追加してください",
+      ),
+      searchPlaceholder: text("名前の欄の薄い文字", "", "名前をさがす・新しく追加する"),
+      addButton: text("追加ボタン", "", "「{name}」を追加する"),
+      emptyList: text("一覧が空のとき", "", "まだ誰もいません。名前を入れて追加してください"),
+      noMatch: text("さがして見つからないとき", "", "その名前の人はいません"),
+      faceCount: text("登録済みの顔の数", "一覧で名前の右に出す", "顔 {count} 枚"),
+      noFace: text("顔がまだない人", "一覧で名前の右に出す", "顔なし"),
+      captureLead: text("撮る前の呼びかけ", "", "{name}さんの\n顔を撮ります", "textarea"),
+      captureHint: text(
+        "撮る前の補足",
+        "",
+        "カメラの正面に立ち、枠の中に顔が入ったら始めてください",
+      ),
+      replaceNote: text(
+        "撮り直すときの注意",
+        "すでに顔がある人を選んだときに出す",
+        "いま登録されている顔は、新しく撮った顔に置き換わります",
+      ),
+      start: buttonText("撮影ボタン", "", "撮影を始める"),
+      capturing: text("撮影中", "", "そのまま動かないでください"),
+      progress: text("撮影の進み具合", "", "{count} 枚目"),
+      lookNoFace: text("顔が見えないとき", "", "顔が見えません。カメラの正面に立ってください"),
+      lookTooSmall: text("顔が小さいとき", "", "もう少しカメラに近づいてください"),
+      lookMany: text("顔が複数あるとき", "", "カメラに映るのを 1 人だけにしてください"),
+      lookTurn: text("横を向いているとき", "", "顔をまっすぐカメラに向けてください"),
+      lookOk: text("撮れる状態のとき", "", "そのままで大丈夫です"),
+      duplicate: text(
+        "ほかの人と同じ顔のとき",
+        "",
+        "この顔は {name}さんとして登録されています。このまま登録しますか",
+      ),
+      duplicateContinue: buttonText("そのまま登録するボタン", "", "このまま登録する"),
+      retake: buttonText("撮り直すボタン", "", "撮り直す"),
+      saving: text("保存中", "撮り終えて、顔を保存している間の見出し", "顔を保存しています"),
+      saved: text("登録できたとき", "", "{name}さんの\n顔を登録しました", "textarea"),
+      savedHint: text("登録できたときの補足", "", "カメラの前に立つと、名前でお呼びします"),
+      failed: text("登録できなかったとき", "", "登録できませんでした"),
+      failedAdd: text(
+        "人を追加できなかったとき",
+        "見出しの下に出す。{reason} はサーバーの応答(HTTP の番号など)",
+        "{name}さんを一覧に追加できませんでした({reason})",
+      ),
+      failedFaces: text(
+        "顔を保存できなかったとき",
+        "見出しの下に出す。{reason} はサーバーの応答(HTTP の番号など)",
+        "顔を保存できませんでした({reason})",
+      ),
+      failedFacesAfterAdd: text(
+        "人は追加できたが、顔を保存できなかったとき",
+        "新しく追加した人で、人の追加はできたが顔の保存に失敗したときに出す。撮り直すと、追加した同じ人に顔を保存する",
+        "{name}さんは一覧に追加しましたが、顔を保存できませんでした({reason})。撮り直すと、同じ{name}さんに顔を保存します",
+      ),
+      deleteMember: text("人を消すボタン", "", "この人を消す"),
+      deleteConfirm: text(
+        "人を消す前の確認",
+        "",
+        "{name}さんを一覧から消しますか。登録した顔も消えます",
+      ),
+      deleteYes: buttonText("消すボタン", "", "消す"),
+      cancel: buttonText("やめるボタン", "", "やめる"),
     },
   ),
 
@@ -244,7 +621,85 @@ export const settingsSections = {
         "「親指を下に向けて『ちがう』にする」を使うときだけ出す",
         "別の人なら、親指を下に向けても取り消せます",
       ),
-      reject: text("取り消しボタン", "", "ちがいます"),
+      reject: buttonText("取り消しボタン", "", "ちがいます"),
+    },
+  ),
+
+  memberSheet: defineSection(
+    {
+      title: "メンバーの操作",
+      description:
+        "待ち受けの一覧でメンバーを押したときの画面。顔認識を使わずに状態を変えたり、この端末だけのメンバーを直したり消したりする",
+    },
+    {
+      enabled: z
+        .boolean()
+        .default(true)
+        .meta({ title: "一覧のメンバーを押して操作できるようにする" }),
+      allowEdit: z.boolean().default(true).meta({
+        title: "この端末だけのメンバーを直せるようにする",
+        description:
+          "名前の変更・顔のデータの削除・メンバーの削除。上流 API のメンバーは、オンでも上流でしか直せない",
+      }),
+      timeoutSeconds: z.number().int().min(5).max(600).default(30).meta({
+        title: "自動で閉じるまでの時間",
+        description: "画面に触れるか、キーを押すたびに数え直す",
+        unit: "秒",
+        step: 5,
+      }),
+    },
+  ),
+
+  memberText: defineSection(
+    {
+      title: "文言: メンバーの操作",
+      description:
+        "一覧のメンバーを押したときの画面に出す文。{name} は名前、{status} は状態、{since} は今の状態になった時刻、{count} は顔の枚数",
+    },
+    {
+      lead: text("見出しの上の文", "", "メンバーを選びました"),
+      current: text("今の状態", "", "いまは{status}({since} から)"),
+      local: text(
+        "この端末だけのメンバーの説明",
+        "上流 API とまだひも付いていないメンバー",
+        "この端末で追加したメンバーです。顔は {count} 枚登録しています",
+      ),
+      upstream: text(
+        "上流 API のメンバーの説明",
+        "",
+        "上流 API のメンバーです。名前の変更や削除は上流で行ってください",
+      ),
+      addFace: buttonText(
+        "顔の登録ボタン",
+        "顔の登録の画面に、このメンバーを選んだ状態で移る",
+        "顔を登録する",
+      ),
+      rename: buttonText("名前の変更ボタン", "", "名前を変える"),
+      renameSave: buttonText("名前を保存するボタン", "", "保存する"),
+      deleteFaces: buttonText(
+        "顔のデータを消すボタン",
+        "顔が 1 枚もないときは出さない",
+        "顔のデータを消す",
+      ),
+      deleteMember: buttonText("メンバーを消すボタン", "", "メンバーを消す"),
+      confirmDeleteFaces: text(
+        "顔のデータを消す前の確認",
+        "",
+        "{name}さんの顔のデータを {count} 枚消します。消すと、顔で見分けられなくなります",
+      ),
+      confirmDeleteMember: text(
+        "メンバーを消す前の確認",
+        "",
+        "{name}さんを消します。登録した顔と状態の履歴もいっしょに消え、元に戻せません",
+      ),
+      confirmYes: buttonText("消すボタン", "確認のあとに押すボタン", "消す"),
+      cancel: buttonText("やめるボタン", "名前の変更と、消す前の確認をやめる", "やめる"),
+      close: buttonText("閉じるボタン", "", "閉じる"),
+      failed: text(
+        "保存できなかったとき",
+        "",
+        "保存できませんでした。サーバーとの接続を確かめてください",
+      ),
     },
   ),
 
@@ -294,6 +749,28 @@ export const settingsSections = {
         description: "青焼きの粒の大きさ",
         unit: "px",
       }),
+      confirmZoom: z.number().min(1).max(3).default(1.6).meta({
+        title: "本人確認でカメラを寄せる倍率",
+        description: "本人確認の画面で、カメラ映像を顔に寄せて拡大する倍率。1 にすると寄せない",
+        unit: "倍",
+        ui: "slider",
+        step: 0.1,
+      }),
+      confirmFaceY: z.number().min(0.2).max(0.8).default(0.45).meta({
+        title: "本人確認で顔を置く高さ",
+        description:
+          "本人確認の画面のカメラで、顔の中心を枠のどの高さに置くか。上端が 0、下端が 1。映像の外は映さないので、顔が映像の端に近いときはこの位置からずれる",
+        ui: "slider",
+        step: 0.05,
+      }),
+      confirmFollowSeconds: z.number().min(0).max(3).default(1).meta({
+        title: "本人確認でカメラが顔に追いつくまでの時間",
+        description:
+          "顔が動いたとき、カメラはおよそこの時間をかけてなめらかに追う。長くするほどゆっくり動き、検出の細かいぶれが目立たなくなる。0 にすると、解析のたびにすぐ顔の位置へ動く。「アニメーションを使う」を切ると、顔は追わず、本人確認を出したときの位置で止める",
+        unit: "秒",
+        ui: "slider",
+        step: 0.1,
+      }),
       particlesEnabled: z.boolean().default(true).meta({ title: "粒子を流す" }),
       particleCount: z.number().int().min(100).max(8000).default(2200).meta({
         title: "粒子の数",
@@ -325,13 +802,58 @@ export const settingsSections = {
     },
   ),
 
+  sound: defineSection(
+    {
+      title: "効果音",
+      description: "ボタンを押したときや、顔が分かったときに鳴る音。音源は使わず、その場で合成する",
+    },
+    {
+      enabled: z.boolean().default(true).meta({ title: "効果音を鳴らす" }),
+      volume: z.number().min(0).max(1).default(0.6).meta({
+        title: "音量",
+        ui: "slider",
+        step: 0.05,
+      }),
+      tapEnabled: z.boolean().default(true).meta({
+        title: "ボタンに触れたときの音",
+        description: "ふつうのボタンで鳴る短い音。切っても、選んだときや登録できたときの音は鳴る",
+      }),
+      pitch: z.number().int().min(-12).max(12).default(0).meta({
+        title: "音の高さ",
+        description: "半音ずつ上げ下げする。12 で 1 オクターブ",
+        unit: "半音",
+        ui: "slider",
+        step: 1,
+      }),
+      brightness: z.number().min(0).max(1).default(0.7).meta({
+        title: "音の明るさ",
+        description: "下げると、高い音を抑えたやわらかい音になる",
+        ui: "slider",
+        step: 0.05,
+      }),
+      reverb: z.number().min(0).max(1).default(0.5).meta({
+        title: "響きの量",
+        description: "上げるほど、広い場所で鳴っているように聞こえる",
+        ui: "slider",
+        step: 0.05,
+      }),
+      reverbSeconds: z.number().min(0.5).max(8).default(3.2).meta({
+        title: "響きの長さ",
+        unit: "秒",
+        ui: "slider",
+        step: 0.1,
+      }),
+    },
+  ),
+
   tts: defineSection(
     { title: "読み上げ", description: "VOICEVOX による音声" },
     {
       enabled: z.boolean().default(true).meta({ title: "読み上げを使う" }),
       speaker: z.number().int().min(0).default(3).meta({
-        title: "話者 ID",
-        description: "VOICEVOX のスタイル ID",
+        title: "声",
+        description: "VOICEVOX の話者とスタイル。一覧は VOICEVOX から読み込む",
+        ui: "ttsSpeaker",
       }),
       speedScale: z.number().min(0.5).max(2).default(1).meta({
         title: "話す速さ",
@@ -343,10 +865,45 @@ export const settingsSections = {
         ui: "slider",
         step: 0.05,
       }),
-      phrases: statusText("状態ごとの文", "{name} はメンバーの名前に置き換わる", {
-        present: "{name}さん、こんにちは",
-        away: "{name}さん、いってらっしゃい",
-        left: "{name}さん、おつかれさまでした",
+      pitchScale: z.number().min(-0.15).max(0.15).default(0).meta({
+        title: "声の高さ",
+        ui: "slider",
+        step: 0.01,
+      }),
+      intonationScale: z.number().min(0).max(2).default(1).meta({
+        title: "抑揚",
+        description: "下げると平らに、上げると表情豊かに読む",
+        ui: "slider",
+        step: 0.05,
+      }),
+      phrases: statusText(
+        "状態ごとの文",
+        "{name} はメンバーの名前に置き換わる。名前を入れたあとで長すぎる分は読まない",
+        {
+          present: "{name}さん、こんにちは",
+          away: "{name}さん、いってらっしゃい",
+          left: "{name}さん、おつかれさまでした",
+        },
+        false,
+        TTS_TEXT_MAX_LENGTH,
+      ),
+      previewText: z
+        .string()
+        .max(TTS_TEXT_MAX_LENGTH)
+        .default("こんにちは。今日もよろしくお願いします")
+        .meta({
+          title: "試し聞きの文",
+          description: "この画面で声を試すときに読む文",
+        }),
+      timeoutSeconds: z.number().int().min(1).max(60).default(15).meta({
+        title: "音声ができるのを待つ時間",
+        description:
+          "読み方を作ってから音声ができるまで、合わせてこの時間を過ぎたら読み上げをあきらめる",
+        unit: "秒",
+      }),
+      cacheEntries: z.number().int().min(0).max(2000).default(300).meta({
+        title: "覚えておく音声の数",
+        description: "一度作った音声をこの数まで覚えておき、同じ文は次からすぐに読む",
       }),
     },
   ),
@@ -354,7 +911,10 @@ export const settingsSections = {
   system: defineSection(
     { title: "システム", description: "キオスク本体の動作" },
     {
-      rebootEnabled: z.boolean().default(false).meta({ title: "毎日決まった時刻に再起動する" }),
+      rebootEnabled: z.boolean().default(false).meta({
+        title: "毎日決まった時刻に再起動する",
+        description: "未実装。本番機の電源の操作を作るまで効かない",
+      }),
       rebootTime: z
         .string()
         .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "HH:MM の形式で入力してください")

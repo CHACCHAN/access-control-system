@@ -1,0 +1,70 @@
+# 本番機(Debian 13 + Sway + Chromium)で動かすサーバー側。導入と運用の手順は docs/system/production.md。
+#
+#   cd prod && docker compose up -d
+#
+# 更新: 下の app の image のタグを新しいバージョンに書き換えて、docker compose pull && docker compose up -d。
+# postgres と voicevox のイメージのバージョンは .devcontainer/compose.yaml と揃えること。
+# データはすべて prod/data/ に bind する(名前付きボリュームは使わない。git 管理外)。
+name: acs
+
+# 人が付かずに動き続けるので、コンテナのログがディスクを食いつぶさないように上限を付ける
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  app:
+    image: ghcr.io/chacchan/access-control-system:2.0.0
+    # ステータス行にホストの IP と通信量を出すため、ホストのネットワークで動かす。
+    # このとき ports は効かないので、app 自身が 127.0.0.1 でだけ待ち受ける(イメージの既定の HOST)。
+    # 設定画面に認証がないので、HOST を 0.0.0.0 にして LAN に出さないこと
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    environment:
+      HOST: 127.0.0.1
+      PORT: 3000
+      DATABASE_URL: postgresql://acs:${POSTGRES_PASSWORD:?prod/.env に POSTGRES_PASSWORD を書いてください}@127.0.0.1:5432/acs
+      VOICEVOX_URL: http://127.0.0.1:50021
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      # 顔認識と手の検出のモデル(初回起動時に取得する)。uid 1000 が書けるようにしておく
+      - ./data/models:/data/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      voicevox:
+        condition: service_started
+    logging: *logging
+
+  postgres:
+    image: postgres:18.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: acs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?prod/.env に POSTGRES_PASSWORD を書いてください}
+      POSTGRES_DB: acs
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      # PostgreSQL 18 以降のイメージはデータを /var/lib/postgresql/<major>/docker に置く
+      - ./data/postgres:/var/lib/postgresql
+    # app(ホストのネットワーク)から届くように、ホストの 127.0.0.1 にだけ公開する
+    ports:
+      - 127.0.0.1:5432:5432
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U acs -d acs"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+
+  voicevox:
+    image: voicevox/voicevox_engine:cpu-0.26.2
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:50021:50021
+    logging: *logging
+
+# Redis は開発環境にはあるが、コードがまだ使っていないので本番には入れない

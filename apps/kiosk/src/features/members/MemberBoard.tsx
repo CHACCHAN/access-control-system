@@ -1,4 +1,5 @@
 import type { AttendanceStatus, Settings } from "@acs/contracts";
+import type { ReactNode } from "react";
 import { Portrait } from "./Portrait";
 import type { Member } from "./types";
 
@@ -27,36 +28,85 @@ function Empty({ children }: { children: string }) {
   return <p className="rule py-4 text-xl text-haze">{children}</p>;
 }
 
-function Rows(props: { members: Member[]; offset: number; dim: boolean; text: Text }) {
-  const { members, offset, dim, text } = props;
+/** 押すとメンバーの操作の画面を開く。onSelect がなければ押せない行にする */
+type Select = ((member: Member) => void) | undefined;
+
+/** 行の中身。押せるときはボタンにする */
+function Pressable(props: {
+  onSelect: Select;
+  member: Member;
+  className: string;
+  children: ReactNode;
+}) {
+  const { onSelect, member, className, children } = props;
+  if (!onSelect) return <div className={className}>{children}</div>;
   return (
-    <ul className="grid grid-cols-2 gap-x-10">
+    <button
+      type="button"
+      data-sound="select"
+      onClick={() => onSelect(member)}
+      className={`${className} cursor-pointer text-left transition-colors hover:bg-paper/8 active:bg-paper/12`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Rows(props: {
+  members: Member[];
+  offset: number;
+  dim: boolean;
+  text: Text;
+  onSelect: Select;
+}) {
+  const { members, offset, dim, text, onSelect } = props;
+  return (
+    // 見出しの下の線は一覧全体に引く(2 列なので、行の線だけだと 1 人のとき半分で切れる)。
+    // 行どうしの線は 2 行目から
+    <ul className="rule grid grid-cols-2 gap-x-10">
       {members.map((member, index) => (
         <li
           key={member.id}
-          className="rule flex items-center gap-4 py-3.5 motion-safe:animate-rise"
+          className="rule motion-safe:animate-rise [&:nth-child(-n+2)]:border-t-0"
           style={{ animationDelay: `${(offset + index) * STAGGER_MS}ms` }}
         >
-          <Portrait member={member} className="size-12" />
-          <span
-            className={`min-w-0 flex-1 truncate text-[1.75rem] font-medium ${dim ? "text-paper/85" : ""}`}
+          <Pressable
+            onSelect={onSelect}
+            member={member}
+            className="-mx-3 flex w-[calc(100%+1.5rem)] items-center gap-4 px-3 py-3.5"
           >
-            {member.name}
-          </span>
-          <span className="flex items-baseline gap-1 text-haze">
-            <span className="font-figure text-2xl font-normal tabular-nums">
-              {formatTime(member.since)}
+            <Portrait member={member} className="size-12" />
+            <span
+              className={`min-w-0 flex-1 truncate text-[1.75rem] font-medium ${dim ? "text-paper/85" : ""}`}
+            >
+              {member.name}
             </span>
-            {text.sinceSuffix && <span className="text-sm">{text.sinceSuffix}</span>}
-          </span>
+            <span className="flex items-baseline gap-1 text-haze">
+              <span className="font-figure text-2xl font-normal tabular-nums">
+                {formatTime(member.since)}
+              </span>
+              {text.sinceSuffix && <span className="text-sm">{text.sinceSuffix}</span>}
+            </span>
+          </Pressable>
         </li>
       ))}
     </ul>
   );
 }
 
-/** 在室状態ごとにメンバーを並べる。帰宅した人は名前だけを薄く並べる */
-export function MemberBoard({ members, settings }: { members: Member[]; settings: Settings }) {
+/**
+ * 在室状態ごとにメンバーを並べる。帰宅した人は名前だけを薄く並べる。
+ * onSelect を渡すと、名前を押してメンバーの操作の画面を開けるようにする
+ */
+export function MemberBoard({
+  members,
+  settings,
+  onSelect,
+}: {
+  members: Member[];
+  settings: Settings;
+  onSelect?: (member: Member) => void;
+}) {
   const pick = (status: AttendanceStatus) =>
     members
       .filter((member) => member.status === status)
@@ -74,7 +124,7 @@ export function MemberBoard({ members, settings }: { members: Member[]; settings
         {present.length === 0 ? (
           <Empty>{text.empty.present}</Empty>
         ) : (
-          <Rows members={present} offset={0} dim={false} text={text} />
+          <Rows members={present} offset={0} dim={false} text={text} onSelect={onSelect} />
         )}
       </section>
 
@@ -83,7 +133,7 @@ export function MemberBoard({ members, settings }: { members: Member[]; settings
         {away.length === 0 ? (
           <Empty>{text.empty.away}</Empty>
         ) : (
-          <Rows members={away} offset={present.length} dim text={text} />
+          <Rows members={away} offset={present.length} dim text={text} onSelect={onSelect} />
         )}
       </section>
 
@@ -92,7 +142,7 @@ export function MemberBoard({ members, settings }: { members: Member[]; settings
         {home.length === 0 ? (
           <Empty>{text.empty.left}</Empty>
         ) : (
-          <ul className="rule flex flex-wrap gap-x-7 gap-y-2 pt-4 text-xl text-haze">
+          <ul className="rule flex flex-wrap gap-x-7 pt-3 text-xl text-haze">
             {home.map((member, index) => (
               <li
                 key={member.id}
@@ -101,7 +151,13 @@ export function MemberBoard({ members, settings }: { members: Member[]; settings
                   animationDelay: `${(present.length + away.length + index) * STAGGER_MS}ms`,
                 }}
               >
-                {member.name}
+                <Pressable
+                  onSelect={onSelect}
+                  member={member}
+                  className="-mx-2 block px-2 py-1 whitespace-nowrap"
+                >
+                  {member.name}
+                </Pressable>
               </li>
             ))}
           </ul>

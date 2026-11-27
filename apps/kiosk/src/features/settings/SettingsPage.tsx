@@ -4,8 +4,11 @@ import {
   type SettingKey,
   type SettingsErrors,
 } from "@acs/contracts";
-import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { sound } from "../sound/sound";
+import { AboutPanel } from "./AboutPanel";
+import { DraftValues } from "./draft";
 import { FieldInput } from "./fields/FieldInput";
 import { useSettingsContext } from "./SettingsProvider";
 import { type FormField, formSections } from "./schemaForm";
@@ -26,8 +29,14 @@ export function SettingsPage() {
   const [errors, setErrors] = useState<SettingsErrors>({});
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** 保存していない変更があるのに「キオスクに戻る」を押した */
+  const [leaving, setLeaving] = useState(false);
+  const navigate = useNavigate();
 
   const dirtyCount = Object.keys(draft).length + resets.size;
+
+  // 効果音の試し聞きは、画面を離れたら保存されている設定に戻す
+  useEffect(() => () => sound.endPreview(), []);
   const section = useMemo(
     () => formSections.find((s) => s.key === activeSection) ?? formSections[0],
     [activeSection],
@@ -35,7 +44,7 @@ export function SettingsPage() {
 
   if (!snapshot) {
     return (
-      <div className="grid h-full place-items-center text-mute">
+      <div className="grid h-full place-items-center text-haze">
         {loadError ? `設定を読み込めませんでした: ${loadError}` : "読み込み中…"}
       </div>
     );
@@ -53,8 +62,20 @@ export function SettingsPage() {
       ? !sameValue(draft[key], getSettingValue(DEFAULT_SETTINGS, key))
       : snapshot.overridden.includes(key));
 
+  /** 効果音の項目を変えたら、その値で鳴らしてみる */
+  const previewSound = (key: SettingKey, value: unknown) => {
+    if (!key.startsWith("sound.")) return;
+    const fields = Object.keys(DEFAULT_SETTINGS.sound).map((field) => {
+      const k = `sound.${field}` as SettingKey;
+      return [field, k === key ? value : displayedValue(k)];
+    });
+    sound.preview(Object.fromEntries(fields));
+  };
+
   const change = (key: SettingKey, value: unknown) => {
     setNotice(null);
+    setLeaving(false);
+    previewSound(key, value);
     setResets((prev) => {
       const next = new Set(prev);
       next.delete(key);
@@ -70,6 +91,7 @@ export function SettingsPage() {
 
   const resetToDefault = (key: SettingKey) => {
     setNotice(null);
+    previewSound(key, getSettingValue(DEFAULT_SETTINGS, key));
     setDraft((prev) => {
       const next = { ...prev };
       delete next[key];
@@ -79,6 +101,7 @@ export function SettingsPage() {
   };
 
   const discard = () => {
+    sound.endPreview();
     setDraft({});
     setResets(new Set());
     setErrors({});
@@ -114,14 +137,49 @@ export function SettingsPage() {
   return (
     <div className="on-paper flex h-full flex-col bg-paper text-field">
       <header className="flex items-center gap-8 border-b border-field/20 px-12 py-5">
-        <Link to="/kiosk" className="btn px-5 py-2">
+        <Link
+          to="/kiosk"
+          className="btn px-5 py-2"
+          onClick={(event) => {
+            // 保存していない変更があれば、黙って捨てずに確かめる
+            if (dirtyCount === 0) return;
+            event.preventDefault();
+            setLeaving(true);
+          }}
+        >
           キオスクに戻る
         </Link>
         <h1 className="display text-4xl font-light">設定</h1>
-        {connection !== "open" && (
-          <p className="ml-auto font-medium text-warn-ink">
-            サーバーとの接続が切れています。保存はつながってからにしてください
-          </p>
+        {leaving && dirtyCount > 0 ? (
+          <div className="ml-auto flex items-center gap-4" role="alert">
+            <p className="font-medium text-warn-ink">
+              保存していない変更が {dirtyCount} 件あります。捨てて戻りますか
+            </p>
+            <button
+              type="button"
+              data-sound="back"
+              onClick={() => {
+                discard();
+                navigate("/kiosk");
+              }}
+              className="btn px-5 py-2"
+            >
+              捨てて戻る
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeaving(false)}
+              className="btn btn-solid px-5 py-2"
+            >
+              設定を続ける
+            </button>
+          </div>
+        ) : (
+          connection !== "open" && (
+            <p className="ml-auto font-medium text-warn-ink">
+              サーバーとの接続が切れています。保存はつながってからにしてください
+            </p>
+          )
         )}
       </header>
 
@@ -151,28 +209,31 @@ export function SettingsPage() {
         </nav>
 
         <main className="min-w-0 flex-1 overflow-y-auto px-14 py-10">
-          {section && (
-            <div key={section.key} className="max-w-5xl motion-safe:animate-fade">
-              <h2 className="display text-5xl font-light">{section.title}</h2>
-              {section.description && (
-                <p className="mt-3 text-lg text-field/70">{section.description}</p>
-              )}
-              <div className="mt-8">
-                {section.fields.map((field) => (
-                  <FieldRow
-                    key={field.key}
-                    field={field}
-                    value={displayedValue(field.key)}
-                    dirty={field.key in draft || resets.has(field.key)}
-                    overridden={isOverridden(field.key)}
-                    error={errors[field.key]}
-                    onChange={(value) => change(field.key, value)}
-                    onReset={() => resetToDefault(field.key)}
-                  />
-                ))}
+          <DraftValues value={displayedValue}>
+            {section && (
+              <div key={section.key} className="max-w-5xl motion-safe:animate-fade">
+                <h2 className="display text-5xl font-light">{section.title}</h2>
+                {section.description && (
+                  <p className="mt-3 text-lg text-field/70">{section.description}</p>
+                )}
+                <div className="mt-8">
+                  {section.fields.map((field) => (
+                    <FieldRow
+                      key={field.key}
+                      field={field}
+                      value={displayedValue(field.key)}
+                      dirty={field.key in draft || resets.has(field.key)}
+                      overridden={isOverridden(field.key)}
+                      error={errors[field.key]}
+                      onChange={(value) => change(field.key, value)}
+                      onReset={() => resetToDefault(field.key)}
+                    />
+                  ))}
+                </div>
+                {section.key === "system" && <AboutPanel settings={snapshot.values} />}
               </div>
-            </div>
-          )}
+            )}
+          </DraftValues>
         </main>
       </div>
 

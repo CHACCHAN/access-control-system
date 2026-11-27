@@ -21,6 +21,7 @@ export type FieldNode =
       step?: number;
       unit?: string;
       slider: boolean;
+      ui?: GlobalMeta["ui"];
     }
   | {
       kind: "string";
@@ -28,6 +29,8 @@ export type FieldNode =
       description?: string;
       ui?: GlobalMeta["ui"];
       pattern?: string;
+      /** 秘密の値。サーバーからは伏せた値(SECRET_MASK)が届く */
+      secret: boolean;
     }
   | {
       kind: "enum";
@@ -76,6 +79,7 @@ function toNode(schema: JsonSchema, fallbackTitle: string): FieldNode {
         step: schema.step,
         unit: schema.unit,
         slider: schema.ui === "slider",
+        ui: schema.ui,
       };
     case "string":
       return {
@@ -84,6 +88,7 @@ function toNode(schema: JsonSchema, fallbackTitle: string): FieldNode {
         description,
         ui: schema.ui,
         pattern: typeof schema.pattern === "string" ? schema.pattern : undefined,
+        secret: schema.secret === true,
       };
     case "object": {
       const properties = (schema.properties ?? {}) as Record<string, JsonSchema>;

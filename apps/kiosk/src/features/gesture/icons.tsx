@@ -42,3 +42,15 @@ export function PaperIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+/** 親指を上に向けた手(横向きのこぶしと、立てた親指)。ほかのアイコンと同じ線で描く */
+export function ThumbsUpIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M11.5 10V4.25a1.5 1.5 0 0 0-3 0v5.5C6.8 10.6 6 12.1 6 14v1a5.5 5.5 0 0 0 5.5 5.5H15M11.5 10H16.5a1.5 1.5 0 0 1 0 3H13.5M16.5 13H17a1.5 1.5 0 0 1 0 3H13.5M17 16a1.5 1.5 0 0 1 0 3H13.5M16.5 19a1.5 1.5 0 0 1-1.5 1.5"
+        {...stroke}
+      />
+    </svg>
+  );
+}

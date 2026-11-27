@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SETTINGS } from "@acs/contracts";
+import { DEFAULT_SETTINGS, SECRET_MASK } from "@acs/contracts";
 import { EventBus } from "../../lib/event-bus";
 import type { SettingChange, SettingsRepository } from "./repository";
 import { createSettingsService } from "./service";
@@ -96,6 +96,49 @@ describe("settings service", () => {
     await service.patch({ set: { "upstream.apiToken": "Bearer secret" } });
     const [revision] = await service.revisions(10);
     expect(revision?.before).toBeNull();
-    expect(revision?.after).toBe("********");
+    expect(revision?.after).toBe(SECRET_MASK);
+  });
+
+  test("キオスクへ送る値ではトークンを伏せ、サーバーの中では本当の値を使う", async () => {
+    const { service } = await setup();
+    // 入れていないときは空のまま(未設定と分かるようにする)
+    expect(service.snapshot().values.upstream.apiToken).toBe("");
+
+    const result = await service.patch({ set: { "upstream.apiToken": "Bearer secret" } });
+    expect(result.ok && result.snapshot.values.upstream.apiToken).toBe(SECRET_MASK);
+    expect(service.snapshot().values.upstream.apiToken).toBe(SECRET_MASK);
+    expect(JSON.stringify(service.snapshot())).not.toContain("Bearer secret");
+    expect(service.current().upstream.apiToken).toBe("Bearer secret");
+    // ほかの値は伏せない
+    expect(service.snapshot().values.upstream.requestTimeoutMs).toBe(
+      DEFAULT_SETTINGS.upstream.requestTimeoutMs,
+    );
+  });
+
+  test("伏せた値がそのまま戻ってきたら、保存してあるトークンを残す", async () => {
+    const { service, rows, events } = await setup({ "upstream.apiToken": "Bearer old" });
+    // 設定画面がほかの項目と一緒に、伏せた値を送ってきた場合
+    const result = await service.patch({
+      set: { "upstream.apiToken": SECRET_MASK, "upstream.requestTimeoutMs": 5000 },
+    });
+    expect(result.ok).toBe(true);
+    expect(rows.get("upstream.apiToken")).toBe("Bearer old");
+    expect(service.current().upstream.apiToken).toBe("Bearer old");
+    expect(events).toEqual([["upstream.requestTimeoutMs"]]);
+
+    // 伏せた値だけなら何も変わらない
+    await service.patch({ set: { "upstream.apiToken": SECRET_MASK } });
+    expect(events).toHaveLength(1);
+  });
+
+  test("新しいトークンを入れれば入れ替わり、空にすれば消える", async () => {
+    const { service, rows } = await setup({ "upstream.apiToken": "Bearer old" });
+    await service.patch({ set: { "upstream.apiToken": "Bearer new" } });
+    expect(service.current().upstream.apiToken).toBe("Bearer new");
+
+    await service.patch({ set: { "upstream.apiToken": "" } });
+    expect(rows.has("upstream.apiToken")).toBe(false);
+    expect(service.current().upstream.apiToken).toBe("");
+    expect(service.snapshot().values.upstream.apiToken).toBe("");
   });
 });

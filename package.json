@@ -4,6 +4,11 @@
   "version": "2.0.0-dev",
   "description": "顔認証とジェスチャーに対応した研究室向け在室管理キオスク (ACS2.0)",
   "license": "MIT",
+  "author": "中山裕哉 (24G3102)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CHACCHAN/access-control-system"
+  },
   "type": "module",
   "workspaces": [
     "apps/*",
@@ -17,7 +22,8 @@
     "test": "bun test",
     "db:migrate": "bun run --filter @acs/server db:migrate",
     "db:deploy": "bun run --filter @acs/server db:deploy",
-    "db:generate": "bun run --filter @acs/server db:generate"
+    "db:generate": "bun run --filter @acs/server db:generate",
+    "docs:settings": "bun packages/contracts/scripts/settings-doc.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",

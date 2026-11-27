@@ -43,8 +43,8 @@ export function createMonitorService(deps: Deps): MonitorService {
   let prevCpu: CpuTimes | null = null;
   let prevNet: { at: number; counters: Map<string, NetCounters> } | null = null;
   let upstream: UpstreamReachability = { status: "unconfigured" };
-  let sampleTimer: ReturnType<typeof setTimeout> | undefined;
-  let upstreamTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 上流の確認を始めるたびに増やす。終わったときに最新の確認でなければ結果を捨てる */
+  let upstreamCheckSeq = 0;
   let running = false;
   let unsubscribe: (() => void) | undefined;
 
@@ -109,11 +109,14 @@ export function createMonitorService(deps: Deps): MonitorService {
   }
 
   async function checkUpstreamNow(): Promise<UpstreamReachability> {
+    const seq = ++upstreamCheckSeq;
+    // 確かめている間に設定が変わって次の確認が始まったら、古い接続先の結果では上書きしない
+    const settle = (result: UpstreamReachability) => {
+      if (seq === upstreamCheckSeq) upstream = result;
+      return result;
+    };
     const { membersEndpoint, apiToken, requestTimeoutMs } = settings.current().upstream;
-    if (!membersEndpoint) {
-      upstream = { status: "unconfigured" };
-      return upstream;
-    }
+    if (!membersEndpoint) return settle({ status: "unconfigured" });
     if (upstream.status === "unconfigured") upstream = { status: "checking" };
     const started = performance.now();
     const checkedAt = () => new Date(now()).toISOString();
@@ -124,43 +127,39 @@ export function createMonitorService(deps: Deps): MonitorService {
         headers: apiToken ? { Authorization: apiToken } : undefined,
         signal: AbortSignal.timeout(requestTimeoutMs),
       });
-      upstream = {
+      return settle({
         status: "reachable",
         latencyMs: Math.round(performance.now() - started),
         httpStatus: res.status,
         checkedAt: checkedAt(),
-      };
+      });
     } catch (error) {
-      upstream = {
+      return settle({
         status: "unreachable",
         error: error instanceof Error ? error.message : String(error),
         checkedAt: checkedAt(),
-      };
+      });
     }
-    return upstream;
   }
 
   // 間隔は毎回設定から読むので、設定を変えれば次の回から反映される
-  const sampleLoop = async () => {
-    try {
-      await sampleNow();
-    } catch (error) {
-      console.error("[monitor] 状態を取れませんでした", error);
-    }
-    if (running) {
-      sampleTimer = setTimeout(sampleLoop, settings.current().monitor.intervalSeconds * 1000);
-    }
-  };
+  const sampleLoop = createLoop(
+    async () => {
+      try {
+        await sampleNow();
+      } catch (error) {
+        console.error("[monitor] 状態を取れませんでした", error);
+      }
+    },
+    () => settings.current().monitor.intervalSeconds * 1000,
+  );
 
-  const upstreamLoop = async () => {
-    await checkUpstreamNow();
-    if (running) {
-      upstreamTimer = setTimeout(
-        upstreamLoop,
-        settings.current().monitor.upstreamCheckSeconds * 1000,
-      );
-    }
-  };
+  const upstreamLoop = createLoop(
+    async () => {
+      await checkUpstreamNow();
+    },
+    () => settings.current().monitor.upstreamCheckSeconds * 1000,
+  );
 
   return {
     latest: () => latest,
@@ -172,17 +171,55 @@ export function createMonitorService(deps: Deps): MonitorService {
       // 上流の接続先を変えたら、間隔を待たずにすぐ確かめ直す
       unsubscribe = bus.on("settings.changed", ({ keys }) => {
         if (!keys.some((key) => key.startsWith("upstream."))) return;
-        clearTimeout(upstreamTimer);
-        void upstreamLoop();
+        upstreamLoop.runNow();
       });
-      void sampleLoop();
-      void upstreamLoop();
+      sampleLoop.start();
+      upstreamLoop.start();
     },
     stop() {
       running = false;
-      clearTimeout(sampleTimer);
-      clearTimeout(upstreamTimer);
+      sampleLoop.stop();
+      upstreamLoop.stop();
       unsubscribe?.();
+    },
+  };
+}
+
+/**
+ * 終わってから次を予約するループ。いつでもタイマーは 1 つだけにする。
+ * runNow() で待ちを飛ばして今すぐ走らせたとき、走っている途中の回は次を予約しない
+ * (設定を続けて変えても、ループが 2 本 3 本と増えないようにするため)。
+ */
+export function createLoop(task: () => Promise<void>, intervalMs: () => number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  /** 走らせるたびに増やす。終わったときに最新の回でなければ次を予約しない */
+  let generation = 0;
+
+  const run = async () => {
+    const current = ++generation;
+    clearTimeout(timer);
+    try {
+      await task();
+    } catch (error) {
+      console.error("[monitor] 定期の処理に失敗しました", error);
+    }
+    if (running && current === generation) timer = setTimeout(run, intervalMs());
+  };
+
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      void run();
+    },
+    runNow() {
+      if (running) void run();
+    },
+    stop() {
+      running = false;
+      generation += 1;
+      clearTimeout(timer);
     },
   };
 }

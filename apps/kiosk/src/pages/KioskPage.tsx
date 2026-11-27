@@ -1,18 +1,30 @@
-import type { AttendanceStatus } from "@acs/contracts";
-import { useState } from "react";
+import type { AttendanceStatus, StatusChange } from "@acs/contracts";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { api } from "../api";
 import { ParticleField } from "../features/atmosphere/ParticleField";
 import { PhotoBackdrop } from "../features/backdrop/PhotoBackdrop";
+import { useCamera } from "../features/camera/useCamera";
 import { ConfirmScene } from "../features/confirm/ConfirmScene";
+import { useGesture } from "../features/gesture/useGesture";
 import { MemberBoard } from "../features/members/MemberBoard";
-import { sampleMembers } from "../features/members/sampleMembers";
+import { MemberSheet } from "../features/members/MemberSheet";
+import { useMembers } from "../features/members/MembersProvider";
 import type { Member } from "../features/members/types";
 import { StatusStrip } from "../features/monitor/StatusStrip";
+import { useRecognition } from "../features/recognition/useRecognition";
 import { ScannerPanel } from "../features/scanner/ScannerPanel";
-import { useCamera } from "../features/scanner/useCamera";
 import { useSettings, useSettingsContext } from "../features/settings/SettingsProvider";
+import { sound } from "../features/sound/sound";
+import { speak } from "../features/sound/speech";
+import { useVision } from "../features/vision/VisionProvider";
 import { useNow } from "../shared/hooks/useNow";
+import { usePausableTimeout } from "../shared/hooks/usePausableTimeout";
+import { Notice } from "../shared/Notice";
+import { fill } from "../shared/text";
 import { useMotion, usePalette } from "../shared/theme/Theme";
+
+type StatusTrigger = StatusChange["trigger"];
 
 /** 時計。数字が変わった桁だけ、下から繰り上がる */
 function Clock() {
@@ -62,29 +74,126 @@ function Today() {
 
 export function KioskPage() {
   const settings = useSettings();
+  if (!settings) {
+    return <div className="grid h-full place-items-center text-haze">準備しています</div>;
+  }
+  return <Kiosk settings={settings} />;
+}
+
+function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettings>> }) {
   const { connection } = useSettingsContext();
   const palette = usePalette();
   const motion = useMotion();
   const { video, state: camera } = useCamera();
-
-  // デザイン確認用: ?preview=confirm で本人確認の画面を、?photo=番号 で指定の写真を出す(顔認識ができたら外す)
+  const vision = useVision();
+  const { members } = useMembers();
   const [params] = useSearchParams();
-  const [members, setMembers] = useState<Member[]>(sampleMembers);
-  const [confirming, setConfirming] = useState<Member | null>(
-    params.get("preview") === "confirm" ? (sampleMembers.at(-1) ?? null) : null,
-  );
+  const [confirming, setConfirming] = useState<Member | null>(null);
+  /** 一覧で押して開いたメンバーの ID(メンバーの操作の画面) */
+  const [sheetId, setSheetId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
+  // 一覧が変わったら、本人確認中の人の情報(今の状態など)も新しくする
+  const current = confirming && (members?.find((m) => m.id === confirming.id) ?? null);
+  const sheetMember = sheetId ? (members?.find((m) => m.id === sheetId) ?? null) : null;
 
-  if (!settings) {
-    return <div className="grid h-full place-items-center text-haze">準備しています</div>;
-  }
+  // 開いている人が一覧から消えたら(ほかの画面で消されたなど)、その画面を閉じる
+  useEffect(() => {
+    if (!members) return;
+    if (confirming && !members.some((m) => m.id === confirming.id)) setConfirming(null);
+    if (sheetId && !members.some((m) => m.id === sheetId)) setSheetId(null);
+  }, [members, confirming, sheetId]);
+
+  // 設定で一覧から開けなくしたら、開いている画面も閉じる
+  const sheetEnabled = settings.memberSheet.enabled;
+  useEffect(() => {
+    if (!sheetEnabled) setSheetId(null);
+  }, [sheetEnabled]);
+
+  // 手の形は、本人確認の最中で、手のモデルを読み込めているときだけ判定する
+  const handsOn =
+    confirming !== null &&
+    settings.gesture.enabled &&
+    vision.state.phase === "ready" &&
+    vision.state.hands;
+
+  const { view: recognition, hold } = useRecognition({
+    video,
+    settings,
+    // メンバーの操作の画面を開いている間は、顔で呼ばない
+    active: camera === "live" && sheetId === null,
+    confirming,
+    hands: handsOn,
+    onRecognized: (member) => {
+      sound.play("recognized");
+      setConfirming(member);
+    },
+    // 選ばないまま立ち去った人は、戻ってきたらまた呼べるよう、呼ばない時間にはしない
+    onLeft: () => setConfirming(null),
+  });
+
+  const gesture = useGesture({
+    session: confirming?.id ?? null,
+    sample: handsOn ? recognition : null,
+    settings,
+    currentStatus: current?.status ?? null,
+    onStatus: (status) => {
+      if (!current) return;
+      sound.play("confirm");
+      void applyStatus(current, status, "gesture");
+    },
+    onReject: () => {
+      if (!current) return;
+      sound.play("back");
+      close(current, "reject");
+    },
+  });
+
+  // 本人確認の画面で、なにも選ばれないまま時間が過ぎたら閉じる。手を見せている間は止める
+  const confirmTimer = usePausableTimeout({
+    resetKey: confirming,
+    seconds: settings.recognition.confirmTimeoutSeconds,
+    paused: settings.gesture.pauseConfirmTimeout && gesture.engaged,
+    onExpire: () => {
+      if (!confirming) return;
+      // だれも選ばないまま映り続けていたなら、映っている顔とその人を取り違えている見込みが高い
+      hold(confirming.id, "reject");
+      setConfirming(null);
+    },
+  });
 
   const { appearance, kioskText } = settings;
 
-  const applyStatus = (member: Member, status: AttendanceStatus) => {
-    setMembers((all) =>
-      all.map((m) => (m.id === member.id ? { ...m, status, since: new Date() } : m)),
-    );
+  const close = (member: Member, reason: "status" | "reject") => {
+    hold(member.id, reason);
     setConfirming(null);
+  };
+
+  const applyStatus = async (member: Member, status: AttendanceStatus, trigger: StatusTrigger) => {
+    close(member, "status");
+    setSheetId(null);
+    if (settings.tts.enabled) {
+      const text = fill(settings.tts.phrases[status], { name: member.name }).trim();
+      if (text) speak(text).catch((error) => console.warn("[tts] 読み上げられませんでした", error));
+    }
+    // 記録できなかったときは、画面の下にお知らせを出す(選んだ人が気づけるように)
+    const failed = (reason: unknown) => {
+      console.warn("[attendance] 状態を変えられませんでした", reason);
+      sound.play("failed");
+      const text = fill(kioskText.attendanceFailed, {
+        name: member.name,
+        status: settings.status.labels[status],
+      });
+      if (text) setNotice({ id: Date.now(), text });
+    };
+    try {
+      const res = await api.attendance[":memberId"].$post({
+        param: { memberId: member.id },
+        json: { status, trigger },
+      });
+      if (!res.ok) failed(res.status);
+    } catch (error) {
+      failed(error);
+    }
   };
 
   return (
@@ -109,9 +218,16 @@ export function KioskPage() {
           {kioskText.title && (
             <p className="text-lg font-medium tracking-wide">{kioskText.title}</p>
           )}
-          <Link to="/settings" className="btn ml-auto px-5 py-2">
-            設定
-          </Link>
+          <nav className="ml-auto flex gap-3">
+            {kioskText.registerButton && (
+              <Link to="/register" className="btn px-5 py-2">
+                {kioskText.registerButton}
+              </Link>
+            )}
+            <Link to="/settings" className="btn px-5 py-2">
+              設定
+            </Link>
+          </nav>
         </header>
 
         <main className="grid min-h-0 grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] gap-20 pt-8 pb-6">
@@ -119,8 +235,11 @@ export function KioskPage() {
             settings={settings}
             video={video}
             camera={camera}
+            vision={vision.state}
+            recognition={recognition}
             palette={palette}
             motion={motion}
+            paused={current !== null || sheetMember !== null}
           />
           <div className="flex min-h-0 flex-col gap-10">
             <div className="flex items-end justify-between motion-safe:animate-fade">
@@ -131,28 +250,51 @@ export function KioskPage() {
               スクロールバーは右の余白(px-14)に出して、一覧の右端を時計の行と揃えたままにする。
               下端は溶かして消し、最後の行がその陰に残らないよう同じだけ下に余白を足す
             */}
-            <div className="scroll-fade -mr-8 min-h-0 overflow-y-auto pr-[calc(2rem-9px)] pb-12 [scrollbar-gutter:stable]">
-              <MemberBoard members={members} settings={settings} />
+            {/* 行を押したときの地は左右にはみ出すので、左にも同じだけ余白を足す */}
+            <div className="scroll-fade -mr-8 -ml-3 min-h-0 overflow-y-auto pr-[calc(2rem-9px)] pb-12 pl-3 [scrollbar-gutter:stable]">
+              <MemberBoard
+                members={members ?? []}
+                settings={settings}
+                onSelect={sheetEnabled ? (member) => setSheetId(member.id) : undefined}
+              />
             </div>
           </div>
         </main>
 
-        <StatusStrip
-          settings={settings}
-          connection={connection}
-          aside="表示中のメンバーは、デザイン確認用のサンプルです"
-        />
+        <StatusStrip settings={settings} connection={connection} />
       </div>
 
-      {confirming && (
+      {current && (
         <ConfirmScene
-          member={confirming}
+          member={current}
           settings={settings}
           video={video}
           palette={palette}
           motion={motion}
-          onSelect={(status) => applyStatus(confirming, status)}
-          onReject={() => setConfirming(null)}
+          gesture={gesture}
+          recognition={recognition}
+          timer={confirmTimer}
+          onSelect={(status) => void applyStatus(current, status, "tap")}
+          onReject={() => close(current, "reject")}
+        />
+      )}
+
+      {sheetMember && !current && (
+        <MemberSheet
+          key={sheetMember.id}
+          member={sheetMember}
+          settings={settings}
+          onSelect={(status) => void applyStatus(sheetMember, status, "board")}
+          onClose={() => setSheetId(null)}
+        />
+      )}
+
+      {notice && (
+        <Notice
+          key={notice.id}
+          text={notice.text}
+          seconds={settings.display.noticeSeconds}
+          onDone={() => setNotice(null)}
         />
       )}
     </div>

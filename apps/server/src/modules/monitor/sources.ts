@@ -13,7 +13,7 @@ import {
  * ホストの状態を読む先。Linux では /proc と /sys を直接読む。
  * コンテナの中でも /proc/stat と /proc/meminfo はホスト全体の値になる。
  * ネットワークはコンテナ自身のものが見えるので、ホストの IP を出すには
- * サーバーをホストのネットワークで動かす(docs/architecture.md の 6.2 節)。
+ * サーバーをホストのネットワークで動かす(docs/system/kiosk-operations.md)。
  */
 export interface MonitorSources {
   hostname(): string;

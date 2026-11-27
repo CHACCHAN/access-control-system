@@ -1,15 +1,23 @@
 import type { Settings } from "@acs/contracts";
-import { PaperIcon, RockIcon, ScissorsIcon } from "./icons";
+import type { StatusGesture } from "./gestures";
+import { PaperIcon, RockIcon, ScissorsIcon, ThumbsUpIcon } from "./icons";
+import { useGesturesReady } from "./useGesturesReady";
 
+/** 状態を割り当てられる手の形の名前とアイコン。並びは gestures.ts の STATUS_GESTURES と同じ */
 export const GESTURES = [
   { key: "rock", name: "グー", Icon: RockIcon },
   { key: "scissors", name: "チョキ", Icon: ScissorsIcon },
   { key: "paper", name: "パー", Icon: PaperIcon },
-] as const;
+  { key: "thumbsUp", name: "親指を上", Icon: ThumbsUpIcon },
+] as const satisfies readonly { key: StatusGesture; name: string; Icon: unknown }[];
 
-/** 手の形と在室状態の対応を案内する。割り当てのない手の形は出さない */
+/**
+ * 手の形と在室状態の対応を案内する。割り当てのない手の形は出さない。
+ * 手のモデルを読み込めていないなど、手の形が使えないときは何も出さない
+ */
 export function GestureGuide({ settings }: { settings: Settings }) {
-  if (!settings.gesture.enabled) return null;
+  const ready = useGesturesReady(settings);
+  if (!ready) return null;
   const assigned = GESTURES.flatMap((gesture) => {
     const status = settings.gesture.statusMap[gesture.key];
     return status === "none" ? [] : [{ ...gesture, status }];

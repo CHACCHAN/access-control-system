@@ -15,6 +15,8 @@ services:
       DATABASE_URL: postgresql://acs:acs@postgres:5432/acs
       REDIS_URL: redis://redis:6379
       VOICEVOX_URL: http://voicevox:50021
+      # 顔認識のモデル(サーバーが初回起動時に取得する。git 管理外)
+      MODELS_DIR: /access-control-system/.devcontainer/data/models
     depends_on:
       postgres:
         condition: service_healthy

@@ -21,7 +21,13 @@ export function createProgram(
   const fs = compile(gl.FRAGMENT_SHADER, fragmentSource);
   if (!vs || !fs) return null;
 
-  const program = gl.createProgram();
+  // コンテキストを失っている間は null が返る
+  const program = gl.createProgram() as WebGLProgram | null;
+  if (!program) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.linkProgram(program);

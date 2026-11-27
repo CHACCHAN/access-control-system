@@ -3,8 +3,10 @@ node_modules/
 dist/
 *.tsbuildinfo
 
-# devcontainer のサービスデータ (postgres / redis)
+# devcontainer と本番のサービスデータ (postgres / redis / モデル / DB の退避)
 .devcontainer/data/
+prod/data/
+prod/backups/
 
 # Logs
 logs/
