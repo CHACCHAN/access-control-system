@@ -1,0 +1,32 @@
+// ACS2.0 のデータモデル。全体像は docs/architecture.md 7 章。
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// 設定値。設定画面で初期値から変更した項目だけを持つ(初期値は packages/contracts のスキーマ側)。
+model Setting {
+  /// "<section>.<field>" 形式のキー
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
+
+/// 設定の変更履歴。before / after が NULL のときは「初期値」を表す。
+model SettingRevision {
+  id        Int      @id @default(autoincrement())
+  key       String
+  before    Json?
+  after     Json?
+  changedAt DateTime @default(now())
+
+  @@index([key, changedAt])
+  @@map("setting_revisions")
+}

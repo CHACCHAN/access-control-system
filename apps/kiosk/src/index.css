@@ -1,0 +1,279 @@
+@import "tailwindcss";
+
+/*
+ * ACS2.0 のデザイントークン。
+ * 青焼き(サイアノタイプ)をもとにしている。画面は感光した紙で、色は「地の青」「影の青」「紙の白」の 3 つだけ。
+ * 実写(カメラ映像・メンバー写真・背景写真)は、すべてこの 3 色に刷り直して見せる。
+ * 3 色の値は設定画面の「見た目」で上書きされる(ThemeVars が :root に書き込む)。
+ */
+@theme {
+  --font-sans: "Zen Kaku Gothic New", "Noto Sans CJK JP", system-ui, sans-serif;
+  /* 時計・時刻・人数などの数字 */
+  --font-figure: "Big Shoulders Variable", "Zen Kaku Gothic New", sans-serif;
+
+  --color-field: #1131c4;
+  --color-deep: #07166f;
+  --color-paper: #eef1f8;
+  /* 補助の文字と罫線。紙の白を地に溶かして作る */
+  --color-haze: color-mix(in oklab, var(--color-paper) 64%, var(--color-field));
+  --color-rule: color-mix(in oklab, var(--color-paper) 30%, var(--color-field));
+  /* 入力エラーだけに使う */
+  --color-warn: #ffb4a3;
+  --color-warn-ink: #b3261e;
+
+  --ease-develop: cubic-bezier(0.16, 0.84, 0.24, 1);
+
+  --animate-develop: develop 900ms var(--ease-develop) both;
+  --animate-rise: rise 700ms var(--ease-develop) both;
+  --animate-roll: roll 520ms var(--ease-develop) both;
+  --animate-fade: fade 500ms ease-out both;
+}
+
+/* keyframes は @theme の外に置き、使い方に関係なく必ず出力させる */
+/* 名前などが、ぼけた状態から焼き付くように現れる */
+@keyframes develop {
+  from {
+    opacity: 0;
+    filter: blur(10px);
+    letter-spacing: 0.08em;
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+/* 時計の数字が変わるとき、下から繰り上がる */
+@keyframes roll {
+  from {
+    opacity: 0;
+    translate: 0 45%;
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    filter: blur(0);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+/* 背景写真をゆっくり寄せる */
+@keyframes drift {
+  from {
+    scale: 1.02;
+    translate: 0 0;
+  }
+  to {
+    scale: 1.12;
+    translate: -1.5% -1%;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background-color: var(--color-field);
+  color: var(--color-paper);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  /* キオスクでは文字選択や長押しメニューを出さない */
+  user-select: none;
+  -webkit-touch-callout: none;
+  overflow: hidden;
+}
+
+/* 紙の粒。画面全体にごく薄く重ねる(静止画なので負荷はない) */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0.07;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
+}
+
+/* 見出しは日本語の字間を詰める */
+.display {
+  font-feature-settings: "palt";
+  letter-spacing: -0.01em;
+}
+
+/* 設定でアニメーションを切ったとき、または OS で動きを減らしているとき */
+[data-motion="off"] *,
+[data-motion="off"] *::before,
+[data-motion="off"] *::after {
+  /* biome-ignore lint/complexity/noImportantStyles: 個々の指定より優先して、すべての動きを止めるため */
+  animation: none !important;
+  /* biome-ignore lint/complexity/noImportantStyles: 同上 */
+  transition: none !important;
+}
+
+/* ボタンとスクロールバーの色。青地では白、白地(設定画面)では青で刷る */
+:root {
+  --btn-ink: var(--color-paper);
+  --btn-ground: var(--color-field);
+  --scroll-ink: color-mix(in oklab, var(--color-paper) 70%, transparent);
+  --scroll-rail: var(--color-rule);
+}
+.on-paper {
+  --btn-ink: var(--color-field);
+  --btn-ground: var(--color-paper);
+  --scroll-ink: color-mix(in oklab, var(--color-field) 60%, transparent);
+  --scroll-rail: color-mix(in oklab, var(--color-field) 22%, transparent);
+}
+
+/*
+ * スクロールバー。時計の下の線と同じく、細い罫の上を短い棒が動く。
+ * 当たり判定は 9px、見える棒は 3px(残りは透明な枠)。キオスクは Chromium だけなので -webkit- の指定で足りる。
+ */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+  background: transparent;
+}
+::-webkit-scrollbar-track:vertical {
+  background: linear-gradient(
+    to right,
+    transparent 4px,
+    var(--scroll-rail) 4px,
+    var(--scroll-rail) 5px,
+    transparent 5px
+  );
+}
+::-webkit-scrollbar-track:horizontal {
+  background: linear-gradient(
+    to bottom,
+    transparent 4px,
+    var(--scroll-rail) 4px,
+    var(--scroll-rail) 5px,
+    transparent 5px
+  );
+}
+::-webkit-scrollbar-thumb {
+  min-height: 48px;
+  border: 3px solid transparent;
+  border-radius: 0;
+  background-color: var(--scroll-ink);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--btn-ink);
+}
+::-webkit-scrollbar-button,
+::-webkit-scrollbar-corner {
+  display: none;
+  background: transparent;
+}
+
+/* スクロールする一覧の下端を、途切れではなく溶けるように消す */
+.scroll-fade {
+  mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent);
+}
+
+@layer components {
+  /* 点線の罫。区切りにだけ使う */
+  .rule {
+    border-top: 1px dotted var(--color-rule);
+  }
+
+  /*
+   * ボタン。角はほぼ立てて、紙に刷った枠のように見せる。
+   * 文字と枠の色(--btn-ink)と地の色(--btn-ground)は、置かれた場所(青地か白地か)で決まる。
+   */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    border: 1px solid color-mix(in oklab, var(--btn-ink) 55%, transparent);
+    border-radius: 3px;
+    padding: 0.75rem 1.5rem;
+    color: var(--btn-ink);
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    transition:
+      background-color 180ms ease-out,
+      color 180ms ease-out,
+      border-color 180ms ease-out;
+  }
+  /* 押せないボタンは点線の枠にする(出てくるときのアニメーションが透明度を使うので、透明度では表さない) */
+  .btn:disabled {
+    cursor: not-allowed;
+    border-style: dashed;
+    border-color: color-mix(in oklab, var(--btn-ink) 35%, transparent);
+    color: color-mix(in oklab, var(--btn-ink) 55%, transparent);
+  }
+  .btn:hover:not(:disabled),
+  .btn:active:not(:disabled) {
+    border-color: var(--btn-ink);
+    background-color: var(--btn-ink);
+    color: var(--btn-ground);
+  }
+  .btn-solid {
+    border-color: var(--btn-ink);
+    background-color: var(--btn-ink);
+    color: var(--btn-ground);
+  }
+  /* 押せないときは塗らず、ほかの押せないボタンと同じ点線の枠にする */
+  .btn-solid:disabled {
+    background-color: transparent;
+  }
+  .btn-solid:hover:not(:disabled),
+  .btn-solid:active:not(:disabled) {
+    background-color: transparent;
+    color: var(--btn-ink);
+  }
+
+  /* 設定画面の入力欄。下線だけの、帳票のような欄 */
+  .field {
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid color-mix(in oklab, var(--color-field) 45%, transparent);
+    border-radius: 0;
+    background-color: color-mix(in oklab, var(--color-field) 5%, transparent);
+    padding: 0.625rem 0.75rem;
+    color: var(--color-field);
+    font-size: 1.0625rem;
+    transition:
+      border-color 160ms ease-out,
+      background-color 160ms ease-out;
+  }
+  .field:focus {
+    border-bottom-color: var(--color-field);
+    background-color: color-mix(in oklab, var(--color-field) 9%, transparent);
+    outline: none;
+  }
+}
