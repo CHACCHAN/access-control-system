@@ -16,7 +16,7 @@ x-logging: &logging
 
 services:
   app:
-    image: ghcr.io/chacchan/access-control-system:2.0.0
+    image: ghcr.io/chacchan/access-control-system:latest
     # ステータス行にホストの IP と通信量を出すため、ホストのネットワークで動かす。
     # このとき ports は効かないので、app 自身が 127.0.0.1 でだけ待ち受ける(イメージの既定の HOST)。
     # 設定画面に認証がないので、HOST を 0.0.0.0 にして LAN に出さないこと
