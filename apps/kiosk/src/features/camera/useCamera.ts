@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { useSettings } from "../settings/SettingsProvider";
+import type { VideoSize } from "./resolution";
 
 export type CameraState = "starting" | "live" | "unavailable";
 
@@ -19,11 +20,35 @@ export interface CameraRetry {
   seconds: number;
 }
 
+/** 最後に映したカメラのこと */
+export interface CameraInfo {
+  /** カメラの名前。ブラウザが教えないときは空 */
+  label: string;
+  /** カメラが出せる最大の大きさ。ブラウザが getCapabilities を持たないときは null */
+  max: VideoSize | null;
+  /** 映したときに届いた映像の大きさ */
+  actual: VideoSize;
+}
+
 interface CameraValue {
   video: HTMLVideoElement;
   state: CameraState;
   /** unavailable で開き直しを待っている間だけ入る。開き直している最中は null */
   retry: CameraRetry | null;
+  /**
+   * 最後に映したカメラのこと。一度も映していなければ null。設定画面が、選べる映像の大きさを決めるのに使う。
+   * 映らなくなっても消さない(保存してカメラを開き直す間に、選べる大きさが揺れないように)
+   */
+  info: CameraInfo | null;
+}
+
+type CameraStatus = Omit<CameraValue, "video">;
+
+/** トラックからカメラが出せる最大の大きさを読む。読めなければ null */
+function readMax(track: MediaStreamTrack): VideoSize | null {
+  if (typeof track.getCapabilities !== "function") return null;
+  const { width, height } = track.getCapabilities();
+  return width?.max && height?.max ? { width: width.max, height: height.max } : null;
 }
 
 const CameraContext = createContext<CameraValue | null>(null);
@@ -44,14 +69,15 @@ export function CameraProvider({ children }: { children: ReactNode }) {
     element.autoplay = true;
     return element;
   });
-  const [status, setStatus] = useState<{ state: CameraState; retry: CameraRetry | null }>({
+  const [status, setStatus] = useState<CameraStatus>({
     state: "starting",
     retry: null,
+    info: null,
   });
 
   const camera = useSettings()?.camera ?? null;
-  const width = camera?.width ?? null;
-  const height = camera?.height ?? null;
+  const width = camera?.resolution.width ?? null;
+  const height = camera?.resolution.height ?? null;
   // 待つ長さは開き直すたびに最新の値を読む(変えてもカメラは開き直さない)
   const retrySeconds = useRef(camera?.retrySeconds ?? null);
   retrySeconds.current = camera?.retrySeconds ?? null;
@@ -63,7 +89,7 @@ export function CameraProvider({ children }: { children: ReactNode }) {
     if (!media?.getUserMedia) {
       // 安全でないコンテキストなどで、そもそも使えない。開き直しても変わらないので待たない
       console.warn("[camera] このページではカメラを使えません(getUserMedia がありません)");
-      setStatus({ state: "unavailable", retry: null });
+      setStatus((current) => ({ state: "unavailable", retry: null, info: current.info }));
       return;
     }
 
@@ -99,7 +125,11 @@ export function CameraProvider({ children }: { children: ReactNode }) {
       const seconds = retrySeconds.current ?? 0;
       console.warn(`[camera] カメラを使えません。${seconds} 秒後に開き直します`, reason);
       waiting = true;
-      setStatus({ state: "unavailable", retry: { at: Date.now() + seconds * 1000, seconds } });
+      setStatus((current) => ({
+        state: "unavailable",
+        retry: { at: Date.now() + seconds * 1000, seconds },
+        info: current.info,
+      }));
       clearTimeout(retryTimer);
       retryTimer = setTimeout(() => void open(), seconds * 1000);
     };
@@ -113,7 +143,7 @@ export function CameraProvider({ children }: { children: ReactNode }) {
       }
       console.warn(`[camera] ${reason}。開き直します`);
       release();
-      setStatus({ state: "starting", retry: null });
+      setStatus((current) => ({ state: "starting", retry: null, info: current.info }));
       void open();
     };
 
@@ -146,7 +176,15 @@ export function CameraProvider({ children }: { children: ReactNode }) {
         video.srcObject = next;
         await video.play();
         if (!isLatest()) return;
-        setStatus({ state: "live", retry: null });
+        setStatus({
+          state: "live",
+          retry: null,
+          info: {
+            label: track.label,
+            max: readMax(track),
+            actual: { width: video.videoWidth, height: video.videoHeight },
+          },
+        });
       } catch (error) {
         if (isLatest()) retryLater(error);
       }
@@ -158,7 +196,7 @@ export function CameraProvider({ children }: { children: ReactNode }) {
     };
     media.addEventListener("devicechange", onDeviceChange);
 
-    setStatus({ state: "starting", retry: null });
+    setStatus((current) => ({ state: "starting", retry: null, info: current.info }));
     void open();
 
     return () => {
@@ -169,11 +207,7 @@ export function CameraProvider({ children }: { children: ReactNode }) {
     };
   }, [video, width, height]);
 
-  return createElement(
-    CameraContext,
-    { value: { video, state: status.state, retry: status.retry } },
-    children,
-  );
+  return createElement(CameraContext, { value: { video, ...status } }, children);
 }
 
 export function useCamera(): CameraValue {

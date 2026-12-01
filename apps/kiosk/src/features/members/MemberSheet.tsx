@@ -5,21 +5,41 @@ import {
   memberNameSchema,
   type Settings,
 } from "@acs/contracts";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../../api";
 import { endsAtOf, usePausableTimeout } from "../../shared/hooks/usePausableTimeout";
 import { TimeGauge } from "../../shared/TimeGauge";
 import { fill } from "../../shared/text";
 import { sound } from "../sound/sound";
+import { useMembers } from "./MembersProvider";
 import { Portrait } from "./Portrait";
 import type { Member } from "./types";
 
 const formatTime = (date: Date) =>
   date.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
 
-/** 消す前の確認を出しているもの */
-type Pending = "faces" | "member" | null;
+/** 隣り合う 2 文字の組。空白と全角・半角の違いは無視する。1 文字の名前はその 1 文字 */
+function bigrams(name: string) {
+  const key = name.normalize("NFKC").replace(/\s+/g, "");
+  const grams = new Set<string>();
+  for (let i = 0; i < key.length - 1; i += 1) grams.add(key.slice(i, i + 2));
+  if (key.length === 1) grams.add(key);
+  return grams;
+}
+
+/** 名前の近さ(0〜1)。2 文字の組がどれだけ重なるか(Dice 係数) */
+function nameSimilarity(a: string, b: string) {
+  const x = bigrams(a);
+  const y = bigrams(b);
+  if (x.size === 0 || y.size === 0) return 0;
+  let common = 0;
+  for (const gram of x) if (y.has(gram)) common += 1;
+  return (2 * common) / (x.size + y.size);
+}
+
+/** 確認を出しているもの(消す前・まとめる前) */
+type Pending = "faces" | "member" | "merge" | null;
 
 interface Props {
   member: Member;
@@ -47,17 +67,34 @@ async function failure(res: Reply, fallback: string) {
 /**
  * 待ち受けの一覧でメンバーを押したときの画面。顔認識を通さずに状態を変える。
  * この端末だけのメンバー(上流 API とひも付いていない人)なら、名前の変更・顔のデータの削除・
- * メンバーの削除もできる。触れるかキーを押すたびに、自動で閉じるまでの時間を数え直す。
+ * メンバーの削除と、上流のメンバーへのまとめもできる。
+ * 触れるかキーを押すたびに、自動で閉じるまでの時間を数え直す。
  */
 export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
   const labels = settings.status.labels;
   const text = settings.memberText;
   const local = isLocalMember(member);
   const editable = local && settings.memberSheet.allowEdit;
+  const { members } = useMembers();
+  // まとめる先の候補(上流のメンバー)。この人と名前の近い順に並べ、同じ近さなら名前の順
+  const targets = useMemo(() => {
+    const score = new Map(
+      (members ?? []).map((m) => [m.id, nameSimilarity(member.name, m.name)] as const),
+    );
+    return (members ?? [])
+      .filter((m) => !isLocalMember(m))
+      .sort(
+        (a, b) =>
+          (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0) || a.name.localeCompare(b.name, "ja"),
+      );
+  }, [members, member.name]);
 
   const [touches, setTouches] = useState(0);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending>(null);
+  /** まとめる先を選んでいるあいだは true。選んだら mergeInto に入れて確認を出す */
+  const [merging, setMerging] = useState(false);
+  const [mergeInto, setMergeInto] = useState<Member | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,6 +110,7 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
     status: labels[member.status],
     since: formatTime(member.since),
     count: member.faceCount,
+    target: mergeInto?.name ?? "",
   };
 
   /** サーバーに送る。失敗したら理由を出し、成功したら true */
@@ -108,7 +146,26 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
     if (ok) setRenaming(null);
   };
 
+  /** まとめるのをやめて、状態を変える画面に戻る */
+  const stopMerging = () => {
+    setPending(null);
+    setMergeInto(null);
+    setMerging(false);
+  };
+
   const remove = async () => {
+    if (pending === "merge") {
+      if (!mergeInto) return;
+      const ok = await send(() =>
+        api.members[":id"].merge.$post({ param: { id: member.id }, json: { into: mergeInto.id } }),
+      );
+      if (ok) {
+        // この端末の人は消えるので、画面を閉じる
+        sound.play("confirm");
+        onClose();
+      }
+      return;
+    }
     if (pending === "faces") {
       const ok = await send(() =>
         api.faces[":memberId"].$delete({ param: { memberId: member.id } }),
@@ -147,7 +204,11 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
       {/* 上: 名前と今の状態 */}
       <header className="flex items-start gap-12">
         <div className="min-w-0 flex-1">
-          {text.lead && <p className="text-xl text-haze">{text.lead}</p>}
+          {merging ? (
+            <p className="text-xl text-haze">{fill(text.mergeLead, values)}</p>
+          ) : (
+            text.lead && <p className="text-xl text-haze">{text.lead}</p>
+          )}
           {renaming === null ? (
             <h2
               id="member-sheet-name"
@@ -199,38 +260,75 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
         <Portrait member={member} className="size-48" />
       </header>
 
-      {/* 中: 状態を変えるボタン(この画面の主役) */}
-      <div className="mt-auto grid grid-cols-3 gap-4">
-        {ATTENDANCE_STATUSES.map((status, index) => {
-          const isCurrent = status === member.status;
-          return (
-            <button
-              key={status}
-              type="button"
-              disabled={isCurrent || busy}
-              data-sound="confirm"
-              onClick={() => onSelect(status)}
-              className="btn h-40 flex-col items-start justify-end p-6 text-left motion-safe:animate-rise"
-              style={{ animationDelay: `${150 + index * 90}ms` }}
-            >
-              <span className="flex w-full items-baseline justify-between">
-                <span className="display text-4xl font-medium">{labels[status]}</span>
-                {isCurrent && settings.confirmText.currentBadge && (
-                  <span className="text-base">{settings.confirmText.currentBadge}</span>
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      {/* 中: 状態を変えるボタン(この画面の主役)。まとめる先を選ぶあいだは、上流のメンバーの一覧 */}
+      {merging ? (
+        <div
+          role="listbox"
+          aria-label={fill(text.mergeLead, values)}
+          className="mt-10 grid min-h-0 flex-1 auto-rows-min grid-cols-4 gap-3 overflow-y-auto pr-2"
+        >
+          {targets.map((target) => {
+            const chosen = target.id === mergeInto?.id;
+            return (
+              <button
+                key={target.id}
+                type="button"
+                role="option"
+                aria-selected={chosen}
+                disabled={busy}
+                data-sound="select"
+                onClick={() => {
+                  setError(null);
+                  setMergeInto(target);
+                  setPending("merge");
+                }}
+                // 選んだ人は塗る。触れたあとも :hover が残る画面があるので、btn-solid(hover で抜ける)ではなく
+                // aria-selected で塗る(utilities は .btn の hover より強い)
+                className="btn min-h-20 justify-start gap-4 px-4 py-3 text-left text-2xl aria-selected:border-paper aria-selected:bg-paper aria-selected:text-field"
+              >
+                <Portrait member={target} className="size-12" />
+                <span className="min-w-0 truncate">{target.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="mt-auto grid grid-cols-3 gap-4">
+          {ATTENDANCE_STATUSES.map((status, index) => {
+            const isCurrent = status === member.status;
+            return (
+              <button
+                key={status}
+                type="button"
+                disabled={isCurrent || busy}
+                data-sound="confirm"
+                onClick={() => onSelect(status)}
+                className="btn h-40 flex-col items-start justify-end p-6 text-left motion-safe:animate-rise"
+                style={{ animationDelay: `${150 + index * 90}ms` }}
+              >
+                <span className="flex w-full items-baseline justify-between">
+                  <span className="display text-4xl font-medium">{labels[status]}</span>
+                  {isCurrent && settings.confirmText.currentBadge && (
+                    <span className="text-base">{settings.confirmText.currentBadge}</span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* 下: 直す操作と閉じる。消す前の確認は、この行を置き換えて出す */}
+      {/* 下: 直す操作と閉じる。消す前・まとめる前の確認は、この行を置き換えて出す */}
       <div className="rule mt-8 flex min-h-20 items-end gap-4 pt-6">
         {pending ? (
           <>
             <p className="mr-auto self-center text-2xl leading-snug text-warn" role="alert">
               {fill(
-                pending === "faces" ? text.confirmDeleteFaces : text.confirmDeleteMember,
+                pending === "merge"
+                  ? text.confirmMerge
+                  : pending === "faces"
+                    ? text.confirmDeleteFaces
+                    : text.confirmDeleteMember,
                 values,
               )}
             </p>
@@ -241,16 +339,35 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
               onClick={() => void remove()}
               className="btn shrink-0 border-warn px-10 py-4 text-xl text-warn"
             >
-              {text.confirmYes}
+              {pending === "merge" ? text.confirmMergeYes : text.confirmYes}
             </button>
             <button
               type="button"
               data-sound="back"
               disabled={busy}
-              onClick={() => setPending(null)}
+              onClick={() => (pending === "merge" ? stopMerging() : setPending(null))}
               className="btn shrink-0 px-8 py-4 text-xl"
             >
               {text.cancel}
+            </button>
+          </>
+        ) : merging ? (
+          <>
+            <button
+              type="button"
+              data-sound="back"
+              onClick={stopMerging}
+              className="btn px-8 py-4 text-xl"
+            >
+              {text.cancel}
+            </button>
+            <button
+              type="button"
+              data-sound="back"
+              onClick={onClose}
+              className="btn ml-auto px-8 py-4 text-xl"
+            >
+              {text.close}
             </button>
           </>
         ) : (
@@ -280,6 +397,12 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
                   setError(null);
                   setPending("member");
                 })}
+                {targets.length > 0 &&
+                  edit(text.merge, () => {
+                    setError(null);
+                    setRenaming(null);
+                    setMerging(true);
+                  })}
               </>
             )}
             <button

@@ -8,7 +8,7 @@
 
 待ち受けの画面の右上にある「顔を登録」(`kioskText.registerButton`)を押すと、この画面に移る。`kioskText.registerButton` を空にするとボタンは出なくなり、この画面には URL を直接開いたときだけ入れる。
 
-上流 API とつなぐ前の運用では、メンバーはこの画面で追加した人だけになる。上流 API へ顔を送る(設定の `upstream.faceEndpoint`)仕組みは**未実装**である(詳細は [設計方針と未実装の機能](../overview/design-plan.md))。
+上流 API から取り込んだ人も、この画面で顔を登録できる。上流とひも付いた人の顔を保存すると、その人の顔の平均を上流へ送る(設定 `upstream.sendFaces` と `upstream.faceEndpoint`。→ [上流 API との連携](../server/upstream.md))。上流にいない人は、この画面で追加できる(この端末だけのメンバー)。
 
 ### コードの場所
 
@@ -186,7 +186,7 @@ sequenceDiagram
 | 本文 | `{ "name": "<名前>" }`(前後の空白を除いて 1〜64 文字)                                   |
 | 応答 | 201 `MemberView`(`id`・`name`・`status`・`since`・`iconUrl`・`upstreamId`・`faceCount`) |
 
-最初の状態は `registration.initialStatus`(既定「帰宅」)。`upstreamId` は空のまま作る(上流のメンバーとのひも付けは未実装)。作ったあとイベントバスに `members.changed` を流す。
+最初の状態は `registration.initialStatus`(既定「帰宅」)。`upstreamId` は空のまま作る。上流に同じ名前の人が 1 人だけいれば、次の取り込みでひも付くか、上流の人にまとめられる(→ [上流 API との連携](../server/upstream.md))。作ったあとイベントバスに `members.changed` を流す。
 
 ### `PUT /api/faces/:memberId`
 
@@ -199,7 +199,7 @@ sequenceDiagram
 - `vectors` は 1〜20 本で、1 本は有限の数ちょうど 512 個。合わなければ 400。
 - 顔ベクトル 1 本はおよそ 10 KB の JSON になる。既定の 5 枚なら 50 KB 程度。
 - サーバーは受け取った顔ベクトルを 1 本ずつ長さ 1 にそろえてから保存する(すべて 0 で長さが 0 のベクトルは、`faceVectorSchema` が 400 で断る)。
-- `replace` が `true` なら、その人の今までの顔をすべて消してから入れる。`false` なら今までの顔に足す。`replace` を省くと `true` になる。**キオスクはいつも `true` で送る**ので、撮り直すと前の顔は置き換わる(足していく操作は画面にはない)。
+- `replace` が `true` なら、その人のキオスクで登録した顔(`source = "local"`)をすべて消してから入れる。上流から届いた顔(`source = "upstream"`)は残す(上流の顔は取り込みでだけ入れ替える)。`false` なら今までの顔に足す。`replace` を省くと `true` になる。**キオスクはいつも `true` で送る**ので、撮り直すと前の顔は置き換わる(足していく操作は画面にはない)。
 - 1 本ずつ `FaceDescriptor` の 1 行になり、`source` は `local`(キオスクで撮ったもの)。
 - 保存したあと、イベントバスに `faces.changed` と `members.changed`(顔の数が変わるため)を流す。各キオスクはギャラリーを取り直し、次の解析から新しい顔で照合する([顔認識と本人確認](face-recognition.md) の「ギャラリーの配り方」)。
 
@@ -339,12 +339,12 @@ API の一覧は [HTTP API と WebSocket](../api/http-api.md)、テーブルは 
 
 ## 旧実装からの変更点
 
-| 項目               | 旧実装(`legacy` ブランチ)                  | ACS2.0                                                              |
-| ------------------ | ------------------------------------------ | ------------------------------------------------------------------- |
-| 画面               | 待ち受けの左パネルを登録フォームに差し替え | 専用の画面(`/register`)                                             |
-| 撮る枚数           | 1 枚                                       | `registration.sampleCount` 枚(既定 5)                               |
-| 撮れる条件         | 顔があり、小さすぎない                     | 1 人だけ・大きさ・正面向き(`judgeLook`)                             |
-| 保存先             | 上流 API の顔登録の URL へ直接 POST        | 自前のサーバーへ `PUT /api/faces/:memberId`(上流へ送るのは未実装)   |
-| 人の追加・削除     | できない(上流のメンバーから選ぶだけ)       | この画面で追加・削除できる                                          |
-| 重複の確認         | なし                                       | `registration.checkDuplicate`                                       |
-| 待ち受けに戻る時間 | 60 秒(コードに固定)                        | `registration.idleTimeoutSeconds`・`registration.doneReturnSeconds` |
+| 項目               | 旧実装(`legacy` ブランチ)                  | ACS2.0                                                                                                  |
+| ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| 画面               | 待ち受けの左パネルを登録フォームに差し替え | 専用の画面(`/register`)                                                                                 |
+| 撮る枚数           | 1 枚                                       | `registration.sampleCount` 枚(既定 5)                                                                   |
+| 撮れる条件         | 顔があり、小さすぎない                     | 1 人だけ・大きさ・正面向き(`judgeLook`)                                                                 |
+| 保存先             | 上流 API の顔登録の URL へ直接 POST        | 自前のサーバーへ `PUT /api/faces/:memberId`。上流とひも付いた人なら、サーバーが送信キューから上流へ送る |
+| 人の追加・削除     | できない(上流のメンバーから選ぶだけ)       | この画面で追加・削除できる                                                                              |
+| 重複の確認         | なし                                       | `registration.checkDuplicate`                                                                           |
+| 待ち受けに戻る時間 | 60 秒(コードに固定)                        | `registration.idleTimeoutSeconds`・`registration.doneReturnSeconds`                                     |

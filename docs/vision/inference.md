@@ -415,8 +415,8 @@ flowchart TD
 | `vision.detectionScore`         | 顔と手のモデル › 顔とみなす確からしさ                       | 0.5                                                                                                                             | 高くすると顔でないものを顔と間違えにくくなる         |
 | `recognition.minFaceWidthRatio` | 顔認識 › 顔の最小サイズ                                     | 0.22                                                                                                                            | これより小さい顔はランドマークと顔ベクトルを求めない |
 | `recognition.maxFaces`          | 顔認識 › 一度に照合する顔の数                               | 3 人                                                                                                                            | 顔ベクトルを求める顔の数                             |
-| `kioskText.modelsPreparing`     | 文言: 待ち受け › モデルの準備中                             | 顔認識の準備をしています                                                                                                        | 準備中にカメラ枠の左下に出す                         |
-| `kioskText.modelsFailed`        | 文言: 待ち受け › モデルが使えないとき                       | 顔認識のモデルを用意できません。設定の「顔と手のモデル」を確かめてください                                                      | 顔のモデルの取得の失敗・Worker のエラーのときに出す  |
+| `kioskText.modelsPreparing`     | 文言 › 待ち受け › モデルの準備中                            | 顔認識の準備をしています                                                                                                        | 準備中にカメラ枠の左下に出す                         |
+| `kioskText.modelsFailed`        | 文言 › 待ち受け › モデルが使えないとき                      | 顔認識のモデルを用意できません。設定の「顔と手のモデル」を確かめてください                                                      | 顔のモデルの取得の失敗・Worker のエラーのときに出す  |
 
 環境変数は `MODELS_DIR`(既定 `data/models`)だけである。
 

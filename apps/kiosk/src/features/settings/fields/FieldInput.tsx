@@ -1,4 +1,5 @@
 import type { FieldNode } from "../schemaForm";
+import { CameraResolutionInput } from "./CameraResolutionInput";
 import { SecretInput } from "./SecretInput";
 import { SpeakerSelect } from "./SpeakerSelect";
 
@@ -144,6 +145,8 @@ export function FieldInput({ node, value, onChange, id }: Props) {
       );
 
     case "object": {
+      if (node.ui === "cameraResolution")
+        return <CameraResolutionInput id={id} node={node} value={value} onChange={onChange} />;
       const obj = (value ?? {}) as Record<string, unknown>;
       return (
         <div className="grid gap-3">

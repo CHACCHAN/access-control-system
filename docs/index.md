@@ -17,6 +17,7 @@
 | API          | [api/http-api.md](api/http-api.md)                               | HTTP API と WebSocket のイベント                             |
 | サーバー     | [server/modules.md](server/modules.md)                           | モジュールの作り、イベントバス、env                          |
 | サーバー     | [server/database.md](server/database.md)                         | テーブル、マイグレーション、設定の保存                       |
+| サーバー     | [server/upstream.md](server/upstream.md)                         | 上流 API との同期・送信キュー・通知、メンバーのまとめ        |
 | 設定         | [settings/settings.md](settings/settings.md)                     | 設定の仕組みと全項目の一覧(自動生成)                         |
 | 画面         | [ui/screens.md](ui/screens.md)                                   | 待ち受け・本人確認・顔の登録・設定の画面仕様                 |
 | 画面         | [ui/design.md](ui/design.md)                                     | 青焼きのデザイン、色・文字・写真・粒子・動き                 |

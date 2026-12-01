@@ -1,8 +1,8 @@
 {
   "name": "access-control-system",
   "private": true,
-  "version": "2.0.0-dev",
-  "description": "顔認証とジェスチャーに対応した研究室向け在室管理キオスク (ACS2.0)",
+  "version": "2.0.1",
+  "description": "顔認証とジェスチャーに対応した研究室向け在室管理キオスク",
   "license": "MIT",
   "author": "中山裕哉 (24G3102)",
   "repository": {

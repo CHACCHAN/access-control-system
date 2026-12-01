@@ -13,6 +13,7 @@ ACS2.0 は旧実装(Tauri + Rust のデスクトップアプリ、v0.7.x)を Typ
   - 手: MediaPipe の手のひら検出 + 21 点(OpenCV Zoo の ONNX 版)
 - **読み上げ**: VOICEVOX Engine(コンテナ)。効果音は Web Audio でその場で合成
 - **共有の型**: zod スキーマ(`packages/contracts`)。設定画面もここから自動で組み立てる
+- **上流 API**: メンバーと在室状態の正本(研究室のポータル)。サーバーが PostgreSQL にミラーし、状態の変更と顔は送信キューから送り、ほかの端末での変更は Socket.IO で受け取る
 
 ## 開発環境のセットアップ
 
@@ -76,7 +77,7 @@ access-control-system/
 
 ## ドキュメント
 
-仕様書は [docs/](docs/index.md) にある(分野ごとにディレクトリを分けている)。全体像は [docs/overview/architecture.md](docs/overview/architecture.md)、まだ作っていない部分(上流 API との同期、画面の電源操作)の設計は [docs/overview/design-plan.md](docs/overview/design-plan.md) を参照。
+仕様書は [docs/](docs/index.md) にある(分野ごとにディレクトリを分けている)。全体像は [docs/overview/architecture.md](docs/overview/architecture.md)、上流 API との連携は [docs/server/upstream.md](docs/server/upstream.md)、まだ作っていない部分(画面の電源操作)の設計は [docs/overview/design-plan.md](docs/overview/design-plan.md) を参照。
 
 ## ライセンス
 

@@ -1,6 +1,7 @@
 import type { MonitorSample, Settings } from "@acs/contracts";
 import type { ReactNode } from "react";
 import type { ConnectionState } from "../../shared/useServerEvents";
+import { useUpstreamStatus } from "../upstream/useUpstreamStatus";
 import { formatBitRate, formatGigabytes, formatPercent } from "./format";
 import { useMonitor } from "./useMonitor";
 
@@ -70,6 +71,7 @@ interface Props {
 /** キオスク本体の CPU・メモリ・ネットワークと、サーバー・上流 API への接続を 1 行で示す */
 export function StatusStrip({ settings, connection, aside }: Props) {
   const { sample, cpuHistory } = useMonitor();
+  const queue = useUpstreamStatus().status?.queue;
   const show = settings.monitor.showOnKiosk;
   const online = connection === "open";
 
@@ -81,6 +83,13 @@ export function StatusStrip({ settings, connection, aside }: Props) {
       <Readout label="サーバー" warn={!online}>
         {online ? "接続中" : "再接続しています"}
       </Readout>
+
+      {/* 上流へ送れていない変更は、表示の設定にかかわらず出す(断られて止めているものがあれば強調) */}
+      {queue && queue.pending + queue.failed > 0 && (
+        <Readout label="上流へ送信待ち" warn={queue.failed > 0}>
+          {queue.pending + queue.failed} 件
+        </Readout>
+      )}
 
       {show && sample && (
         <>

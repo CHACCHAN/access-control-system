@@ -16,6 +16,7 @@ import { createMonitorModule } from "./modules/monitor";
 import { createRealtimeModule } from "./modules/realtime";
 import { createSettingsModule } from "./modules/settings";
 import { createTtsModule } from "./modules/tts";
+import { createUpstreamModule } from "./modules/upstream";
 import { createHandModelsModule, createVisionModule } from "./modules/vision";
 
 // 依存関係を組み立てる場所(composition root)。
@@ -25,8 +26,11 @@ const bus = new EventBus();
 
 const settings = await createSettingsModule({ db, bus });
 const members = createMembersModule({ db, settings, bus });
-const face = createFaceModule({ db, bus });
-const attendance = createAttendanceModule({ db, bus });
+const face = createFaceModule({ db, settings, bus });
+const attendance = createAttendanceModule({ db, settings, bus });
+// 上流 API: メンバー一覧の取り込み・送信キュー・Socket.IO の通知(設定 upstream.* が空なら何もしない)
+const upstream = createUpstreamModule({ db, settings, bus });
+upstream.start();
 const realtime = createRealtimeModule({ bus, settings, members });
 const monitor = createMonitorModule({ settings, bus });
 monitor.start();
@@ -36,7 +40,7 @@ const handModels = createHandModelsModule({ settings, bus, dir: env.MODELS_DIR }
 handModels.start();
 const tts = createTtsModule({ settings, bus, baseUrl: env.VOICEVOX_URL });
 
-// 「システム」に出す情報。作者・ライセンス・リポジトリはルートの package.json に 1 か所だけ書く
+// 設定の「キオスク本体」に出す情報。作者・ライセンス・リポジトリはルートの package.json に 1 か所だけ書く
 const version = env.APP_VERSION === "dev" ? rootPackage.version : env.APP_VERSION;
 const about: AboutResponse = {
   name: rootPackage.name,
@@ -61,6 +65,7 @@ const app = createApp({
   handModels,
   tts,
   realtime,
+  upstream,
   upgradeWebSocket,
 });
 

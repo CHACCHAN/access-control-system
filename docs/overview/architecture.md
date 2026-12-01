@@ -6,7 +6,7 @@ ACS2.0 は、研究室の入口に置くキオスクで、カメラの前に立�
 
 旧実装(v0.7.x、Tauri v2 + Rust + ONNX Runtime のデスクトップアプリ)は Rust・Tauri・WebKitGTK 固有の回避策が積み重なり、引き継ぎと更新が難しくなっていた。ACS2.0 は同じコンセプトを **TypeScript だけで読める Web システム**として作り直したもので、旧実装は `legacy` ブランチに残している。
 
-この文書は「今動いているもの」の全体像をまとめる。まだ作っていない部分(上流 API との同期、送信キュー、画面の電源操作など)と、その設計の方針は [design-plan.md](design-plan.md) にまとめている。本番機の導入と更新は [../system/production.md](../system/production.md) にある。
+この文書は「今動いているもの」の全体像をまとめる。まだ作っていない部分(画面の電源操作など)と、その設計の方針は [design-plan.md](design-plan.md) にまとめている。本番機の導入と更新は [../system/production.md](../system/production.md) にある。
 
 ## 技術スタック
 
@@ -41,12 +41,13 @@ flowchart LR
     API["HTTP API<br/>/api/*"]
     WS["WebSocket<br/>/api/events"]
     Bus["イベントバス"]
-    Mods["モジュール<br/>settings / members / attendance / face<br/>vision / tts / monitor / realtime"]
+    Mods["モジュール<br/>settings / members / attendance / face<br/>upstream / vision / tts / monitor / realtime"]
   end
   PG[(PostgreSQL)]
   VV["VOICEVOX Engine"]
   Models[("モデルの置き場所<br/>MODELS_DIR")]
   Net(("インターネット<br/>モデルの取得元"))
+  Up["上流 API<br/>HTTP + Socket.IO"]
 
   Cam --> UI
   UI -- "ImageBitmap" --> Worker
@@ -60,6 +61,7 @@ flowchart LR
   Mods -- "声の一覧・音声合成" --> VV
   Mods -- "初回に取得" --> Net
   Mods --> Models
+  Mods <-- "取り込み・送信キュー・通知" --> Up
   API -- "モデルの配信" --> Worker
   UI --> Audio
 ```
@@ -99,15 +101,15 @@ docs/                 この文書群
 | モジュール   | 役割                                                           | 状態     |
 | ------------ | -------------------------------------------------------------- | -------- |
 | `settings`   | 設定の検証・保存・変更履歴・配信                               | 実装済み |
-| `members`    | メンバーの一覧・追加・名前の変更・削除                         | 実装済み |
+| `members`    | メンバーの一覧・追加・名前の変更・削除・上流の人へのまとめ     | 実装済み |
 | `attendance` | 在室状態の変更と履歴                                           | 実装済み |
 | `face`       | 顔ベクトルの保存と、照合用の一覧(ギャラリー)の配布             | 実装済み |
+| `upstream`   | 上流 API とのミラー(全件同期)・送信キュー・Socket.IO の通知    | 実装済み |
 | `vision`     | 顔と手のモデルを初回に取得して保存し、キオスクへ配信する       | 実装済み |
 | `tts`        | VOICEVOX への中継(声の一覧と音声合成)とキャッシュ              | 実装済み |
 | `monitor`    | CPU・メモリ・温度・ネットワーク・上流 API への到達を測って配る | 実装済み |
 | `realtime`   | キオスクへの WebSocket 配信                                    | 実装済み |
-| `upstream`   | 上流 API とのミラー・送信キュー                                | 未実装   |
-| `host`       | 画面の点灯・消灯、再起動・電源断                               | 未実装   |
+| `host`       | ディスプレイの電源の操作、再起動・電源断                       | 未実装   |
 | `logs`       | イベントログの保存と表示                                       | 未実装   |
 
 イベントバスに流れるイベントは次のとおり。`realtime` がこれを受けて WebSocket でキオスクへ配る。
@@ -115,12 +117,13 @@ docs/                 この文書群
 | イベント                              | 出すモジュール                         | キオスクでの使い道                                               |
 | ------------------------------------- | -------------------------------------- | ---------------------------------------------------------------- |
 | `settings.changed`                    | settings                               | 新しい設定に切り替える                                           |
-| `members.changed`                     | members / attendance / face            | メンバー一覧を差し替える(一覧ごと送る。顔の枚数も一覧に含まれる) |
-| `faces.changed`                       | face / members(顔のある人を消したとき) | 照合用の顔ベクトルの一覧を取り直す                               |
+| `members.changed`                     | members / attendance / face / upstream | メンバー一覧を差し替える(一覧ごと送る。顔の枚数も一覧に含まれる) |
+| `faces.changed`                       | face / members / upstream              | 照合用の顔ベクトルの一覧を取り直す                               |
+| `upstream.status`                     | upstream                               | 送信待ちの件数と、設定画面の「いまのつながり」を更新する         |
 | `monitor.sampled`                     | monitor                                | 画面下のステータス行を更新する(WebSocket では `monitor.sample`)  |
 | `vision.models` / `vision.handModels` | vision                                 | モデルの取得の進み具合を出し、そろったら推論を始める             |
 
-詳しくは [../server/modules.md](../server/modules.md)、API は [../api/http-api.md](../api/http-api.md)、テーブルは [../server/database.md](../server/database.md)。
+`upstream.enqueued`(attendance・face が送信ジョブを積んだときに upstream を起こす)はサーバーの中だけで使う。詳しくは [../server/modules.md](../server/modules.md)、上流 API とのやり取りは [../server/upstream.md](../server/upstream.md)、API は [../api/http-api.md](../api/http-api.md)、テーブルは [../server/database.md](../server/database.md)。
 
 ## キオスク
 

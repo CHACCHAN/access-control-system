@@ -15,6 +15,8 @@ import { settingsRoutes } from "./modules/settings/routes";
 import type { SettingsService } from "./modules/settings/types";
 import { ttsRoutes } from "./modules/tts/routes";
 import type { TtsService } from "./modules/tts/types";
+import { upstreamRoutes } from "./modules/upstream/routes";
+import type { UpstreamService } from "./modules/upstream/types";
 import { visionRoutes } from "./modules/vision/routes";
 import type { VisionModelsService } from "./modules/vision/types";
 
@@ -29,6 +31,7 @@ export interface AppDeps {
   vision: VisionModelsService;
   handModels: VisionModelsService;
   tts: TtsService;
+  upstream: UpstreamService;
   realtime: RealtimeHub;
   upgradeWebSocket: UpgradeWebSocket;
 }
@@ -48,6 +51,7 @@ export function createApp(deps: AppDeps) {
     .route("/attendance", attendanceRoutes(deps.attendance))
     .route("/vision", visionRoutes(deps.vision, deps.handModels))
     .route("/tts", ttsRoutes(deps.tts))
+    .route("/upstream", upstreamRoutes(deps.upstream))
     .route("/events", realtimeRoutes(deps.realtime, deps.upgradeWebSocket));
 }
 

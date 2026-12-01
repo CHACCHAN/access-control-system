@@ -120,7 +120,7 @@ flowchart TD
 
 insightface の `scrfd.py` に合わせている(`packages/vision/src/scrfd.ts`)。
 
-- **入力**: 縦横の比を保ったまま、映像全体が `vision.detectionSize` × `vision.detectionSize`(320 / 480 / 640 px、既定 320)に収まるよう縮め、左上に寄せて置く。余った部分は 0 で埋める。画素は `(x − 127.5) / 128`、RGB、NCHW。キオスクのカメラは既定で 640 × 480 を要求している(`camera.width` / `camera.height`)ので、既定の 320 では映像が 320 × 240 に縮み、下半分が埋め草になる。
+- **入力**: 縦横の比を保ったまま、映像全体が `vision.detectionSize` × `vision.detectionSize`(320 / 480 / 640 px、既定 320)に収まるよう縮め、左上に寄せて置く。余った部分は 0 で埋める。画素は `(x − 127.5) / 128`、RGB、NCHW。キオスクのカメラは既定で 640 × 480 を要求している(`camera.resolution`)ので、既定の 320 では映像が 320 × 240 に縮み、下半分が埋め草になる。
 - **出力**: 9 本(確からしさ・矩形・5 点のキーポイントを、それぞれ stride 8 / 16 / 32 の順に)。本数が 9 でなければエラーにする。
 - **デコード**: 1 つのセルにアンカーが 2 つあり、アンカーの位置はセルの左上 × stride。矩形と 5 点はアンカーからの距離 × stride で表されているので、これを足し引きしてから縮めた倍率で割り、元の映像の座標に戻す。確からしさが `vision.detectionScore`(既定 0.5)未満のものは捨てる。
 - **間引き**: 確からしさの高い順に並べ、すでに残した候補との IoU が 0.4(`DETECTION_NMS_THRESHOLD`、insightface の既定値)以上のものを捨てる。
@@ -384,7 +384,7 @@ stateDiagram-v2
 - 今の状態と同じなら何もしない(履歴も残さず、イベントも出さない)。応答は今の状態と、その状態になった時刻。
 - 違えば `Member` の `status` と `statusSince` を更新し、`AttendanceEvent`(`memberId`・`from`・`to`・`trigger`・`at`)を 1 件残す。そのあとイベントバスに `members.changed` を流し、`realtime` が一覧ごと全キオスクへ配る。待ち受けのメンバー一覧はこれで更新される。
 
-`AttendanceEvent.trigger` には、上流から届いた変更を表す `upstream` も入れる予定だが、上流との連携はまだない。状態の変更を上流 API へ送る送信キューも**未実装**である(詳細は [設計方針と未実装の機能](../overview/design-plan.md))。API の一覧は [HTTP API と WebSocket](../api/http-api.md)、テーブルは [データベース](../server/database.md) にある。
+上流から届いた変更(取り込みと Socket.IO の通知)は、`AttendanceEvent.trigger` を `upstream` にして残す。上流とひも付いた人の状態をキオスクで変えたら、サーバーが送信キューに積んで上流 API へ送る(→ [上流 API との連携](../server/upstream.md))。API の一覧は [HTTP API と WebSocket](../api/http-api.md)、テーブルは [データベース](../server/database.md) にある。
 
 ## ギャラリー(照合用の一覧)の配り方
 
@@ -410,9 +410,9 @@ sequenceDiagram
 
 - `GET /api/faces` は `{ "faces": [{ "memberId": "<UUID>", "vectors": [[512 個の数], …] }, …] }` を返す。顔を 1 つも持たない人は入らない。顔ベクトルはサーバーが保存するときに長さ 1 にそろえてある。JSON の数値の文字列なので、顔ベクトル 1 本あたりおよそ 10 KB になる。
 - WebSocket がつながるたび(つなぎ直しを含む)に、メンバーの一覧(`GET /api/members`)とギャラリーを取り直す。切れている間の変更を取りこぼさないためである。
-- `faces.changed` は「変わった」という知らせだけで、キオスクはギャラリーをまるごと取り直す。顔を登録したとき(`PUT /api/faces/:memberId`)と、顔を持つ人を消したとき(`DELETE /api/members/:id`)に流れる。`members.changed` はメンバーの一覧そのものを運ぶ。
+- `faces.changed` は「変わった」という知らせだけで、キオスクはギャラリーをまるごと取り直す。顔を登録したとき(`PUT /api/faces/:memberId`)、顔を持つ人を消したとき(`DELETE /api/members/:id`)・まとめたとき、上流の取り込みで顔が変わったときに流れる。`members.changed` はメンバーの一覧そのものを運ぶ。
 - 差し替えたギャラリーは次の解析から照合に使われる。ギャラリーが空の間は顔ベクトルを求めない(`embed: false`)。
-- 顔ベクトルは顔の登録の画面で作る([顔の登録](face-registration.md))。上流 API にある顔ベクトルを取り込む(`FaceDescriptor.source` が `upstream` のもの)仕組みは**未実装**である。
+- 顔ベクトルは、顔の登録の画面で作ったもの([顔の登録](face-registration.md)。`FaceDescriptor.source` が `local`)と、上流 API から取り込んだもの(`upstream`。1 人 1 つ)の両方を照合に使う(→ [上流 API との連携](../server/upstream.md))。
 
 ## 設定
 

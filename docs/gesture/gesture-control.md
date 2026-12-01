@@ -193,7 +193,7 @@ stateDiagram-v2
 3. 読み上げ(`tts.enabled` がオンなら、`tts.phrases` の状態ごとの文を読む)。
 4. `POST /api/attendance/:memberId` に `{ status, trigger: "gesture" }` を送る。
 
-サーバーは今の状態と違うときだけ状態を変え、在室状態の履歴(`AttendanceEvent`)に `trigger` を `gesture` として残す。本人確認の画面のボタンで変えたときは `tap`、一覧でメンバーを押して変えたときは `board` になる。上流 API への送信(送信キュー)は**未実装**である(→ [設計方針と計画](../overview/design-plan.md))。
+サーバーは今の状態と違うときだけ状態を変え、在室状態の履歴(`AttendanceEvent`)に `trigger` を `gesture` として残す。本人確認の画面のボタンで変えたときは `tap`、一覧でメンバーを押して変えたときは `board` になる。上流とひも付いた人なら、サーバーが送信キューに積んで上流 API へ送る(→ [上流 API との連携](../server/upstream.md))。
 
 **「ちがいます」のとき**(`onReject`): 効果音 `back` を鳴らし、確認の画面を閉じ、その人を `recognition.rejectCooldownSeconds`(既定 30 秒)のあいだ呼ばないようにする。ボタンの「ちがいます」と同じ扱い。
 
@@ -256,11 +256,11 @@ API の詳細は [HTTP API と WebSocket](../api/http-api.md)、履歴のテー�
 | `recognition.intervalMs`            | 顔認識 › 照合の間隔                                 | 400 ms                                                       | 解析の基本の間隔                                               |
 | `recognition.confirmTimeoutSeconds` | 顔認識 › 本人確認を閉じるまでの時間                 | 20 秒                                                        | 手を見せている間は止まる                                       |
 | `recognition.confirmLeaveSeconds`   | 顔認識 › 人がいなくなったら閉じるまでの時間         | 4 秒                                                         | 手が見えている間は数えない                                     |
-| `kioskText.gestureHint`             | 文言: 待ち受け › 手の形の案内                       | 手の形でも変えられます                                       | 待ち受けの案内の前に出す                                       |
-| `confirmText.hintGesture`           | 文言: 本人確認 › 操作の案内(手の形を使うとき)       | ボタンを押すか、カメラに手の形を見せてください               | —                                                              |
-| `confirmText.hintButton`            | 文言: 本人確認 › 操作の案内(手の形を使わないとき)   | ボタンを押してください                                       | —                                                              |
-| `confirmText.hintThumbsDown`        | 文言: 本人確認 › 取り消し方の案内                   | 別の人なら、親指を下に向けても取り消せます                   | —                                                              |
-| `confirmText.reject`                | 文言: 本人確認 › 取り消しボタン                     | ちがいます                                                   | —                                                              |
+| `kioskText.gestureHint`             | 文言 › 待ち受け › 手の形の案内                      | 手の形でも変えられます                                       | 待ち受けの案内の前に出す                                       |
+| `confirmText.hintGesture`           | 文言 › 本人確認 › 操作の案内(手の形を使うとき)      | ボタンを押すか、カメラに手の形を見せてください               | —                                                              |
+| `confirmText.hintButton`            | 文言 › 本人確認 › 操作の案内(手の形を使わないとき)  | ボタンを押してください                                       | —                                                              |
+| `confirmText.hintThumbsDown`        | 文言 › 本人確認 › 取り消し方の案内                  | 別の人なら、親指を下に向けても取り消せます                   | —                                                              |
+| `confirmText.reject`                | 文言 › 本人確認 › 取り消しボタン                    | ちがいます                                                   | —                                                              |
 
 取得元の URL の既定値の全文は [ブラウザ内推論](../vision/inference.md) の設定の表にある。
 

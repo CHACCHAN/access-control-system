@@ -1,4 +1,4 @@
-import type { MonitorSample, SettingKey, VisionModelsStatus } from "@acs/contracts";
+import type { MonitorSample, SettingKey, UpstreamStatus, VisionModelsStatus } from "@acs/contracts";
 
 /**
  * モジュール間のやり取りに使うプロセス内イベントバス。
@@ -13,6 +13,10 @@ export interface DomainEvents {
   "faces.changed": Record<string, never>;
   "vision.models": { status: VisionModelsStatus };
   "vision.handModels": { status: VisionModelsStatus };
+  /** 上流 API へ送る仕事を送信キューに積んだ(attendance・face が出し、upstream が送り始める) */
+  "upstream.enqueued": Record<string, never>;
+  /** 上流 API との取り込み・送信・通知の状態が変わった */
+  "upstream.status": { status: UpstreamStatus };
 }
 
 type Handler<T> = (payload: T) => void | Promise<void>;

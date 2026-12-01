@@ -7,7 +7,7 @@
 - 入口は `apps/server/src/index.ts`。env を読み、DB とイベントバスを作り、各モジュールを組み立てて Bun に渡す(composition root)。
 - HTTP のルートは `apps/server/src/app.ts` の `createApp` で束ねる。API の仕様は [HTTP API と WebSocket](../api/http-api.md) にある。
 - アプリの動作に関わる値はすべて設定(settings モジュール、DB に保存)から読む。env に置くのは起動に必要な値だけである。
-- 今あるモジュールは settings、members、face、attendance、tts、vision、monitor、realtime の 8 つ。upstream、host、logs は未実装である。
+- 今あるモジュールは settings、members、face、attendance、upstream、tts、vision、monitor、realtime の 9 つ。host、logs は未実装である。
 
 ```
 apps/server/
@@ -21,11 +21,13 @@ apps/server/
       env.ts            環境変数の読み込みと検証
       db.ts             Prisma クライアントを作る
       event-bus.ts      プロセス内のイベントバス
+      runner.ts         同時に 1 本しか走らない定期の処理(upstream が使う)
+      member-merge.ts   メンバーのまとめ(members と upstream が使う)
       zip.ts            zip から必要なファイルだけを取り出す(vision が使う)
       cross-origin-isolation.ts  COOP/COEP を付けるミドルウェア
       kiosk-static.ts   ビルドしたキオスクの画面を配信する(KIOSK_DIST_DIR を指定したとき)
     modules/
-      settings/  members/  face/  attendance/  tts/  vision/  monitor/  realtime/
+      settings/  members/  face/  attendance/  upstream/  tts/  vision/  monitor/  realtime/
     testing/
       build-zip.ts      テスト用の zip を組み立てる
     generated/prisma/   prisma generate が作るクライアント(git の対象外)
@@ -80,21 +82,25 @@ apps/server/
 - `emit` を `await` した側は、すべてのハンドラー(WebSocket への送信を含む)が終わるまで待つ。HTTP の応答もそのあとになる。
 - イベントの名前と中身は `DomainEvents` で型を付けている。プロセスの外へは出ない(Redis の pub/sub は使っていない)。
 
-| イベント            | 中身                         | 出すモジュール                                                                  | 受けるモジュール                                                                                                                                                                                                                                                                     |
-| ------------------- | ---------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `settings.changed`  | `keys: SettingKey[]`         | settings(`patch` で 1 つ以上の項目が変わったとき)                               | realtime(WebSocket の `settings.changed` に変更後の全設定を付けて配る。秘密の値は伏せる)、monitor(`upstream.*` が変わったら上流の確認をすぐにやり直す)、vision(取得元の URL が変わり、今が `error` ならすぐ取り直す)、tts(`tts.cacheEntries` が変わったら覚えている音声をすぐ減らす) |
-| `monitor.sampled`   | `sample: MonitorSample`      | monitor(状態を取るたび)                                                         | realtime(WebSocket の `monitor.sample`)                                                                                                                                                                                                                                              |
-| `members.changed`   | なし                         | members(追加・名前の変更・削除)、face(顔の登録)、attendance(状態が変わったとき) | realtime(メンバー一覧を読み直して WebSocket の `members.changed`)                                                                                                                                                                                                                    |
-| `faces.changed`     | なし                         | face(顔の登録)、members(顔のあった人の削除)                                     | realtime(WebSocket の `faces.changed`)                                                                                                                                                                                                                                               |
-| `vision.models`     | `status: VisionModelsStatus` | vision の顔のモデル(状態が変わるたび)                                           | realtime(WebSocket の `vision.models`)                                                                                                                                                                                                                                               |
-| `vision.handModels` | `status: VisionModelsStatus` | vision の手のモデル(状態が変わるたび)                                           | realtime(WebSocket の `vision.handModels`)                                                                                                                                                                                                                                           |
+| イベント            | 中身                         | 出すモジュール                                                                                                                  | 受けるモジュール                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settings.changed`  | `keys: SettingKey[]`         | settings(`patch` で 1 つ以上の項目が変わったとき)                                                                               | realtime(WebSocket の `settings.changed` に変更後の全設定を付けて配る。秘密の値は伏せる)、monitor(`upstream.*` が変わったら上流の確認をすぐにやり直す)、upstream(`upstream.*` か `status.upstreamValues` が変わったら、取り込み直し・Socket.IO のつなぎ直し・送信キューの流し直し)、vision(取得元の URL が変わり、今が `error` ならすぐ取り直す)、tts(`tts.cacheEntries` が変わったら覚えている音声をすぐ減らす) |
+| `monitor.sampled`   | `sample: MonitorSample`      | monitor(状態を取るたび)                                                                                                         | realtime(WebSocket の `monitor.sample`)                                                                                                                                                                                                                                                                                                                                                                          |
+| `members.changed`   | なし                         | members(追加・名前の変更・削除・まとめ)、face(顔の登録)、attendance(状態が変わったとき)、upstream(取り込み・通知で変わったとき) | realtime(メンバー一覧を読み直して WebSocket の `members.changed`)                                                                                                                                                                                                                                                                                                                                                |
+| `faces.changed`     | なし                         | face(顔の登録)、members(顔のあった人の削除・まとめ)、upstream(上流の顔が変わったとき)                                           | realtime(WebSocket の `faces.changed`)                                                                                                                                                                                                                                                                                                                                                                           |
+| `upstream.enqueued` | なし                         | attendance・face(上流への送信ジョブを積んだとき)                                                                                | upstream(送信キューをすぐに流す)                                                                                                                                                                                                                                                                                                                                                                                 |
+| `upstream.status`   | `status: UpstreamStatus`     | upstream(取り込み・接続・送信キューの様子が変わるたび)                                                                          | realtime(WebSocket の `upstream.status`)                                                                                                                                                                                                                                                                                                                                                                         |
+| `vision.models`     | `status: VisionModelsStatus` | vision の顔のモデル(状態が変わるたび)                                                                                           | realtime(WebSocket の `vision.models`)                                                                                                                                                                                                                                                                                                                                                                           |
+| `vision.handModels` | `status: VisionModelsStatus` | vision の手のモデル(状態が変わるたび)                                                                                           | realtime(WebSocket の `vision.handModels`)                                                                                                                                                                                                                                                                                                                                                                       |
 
 ```mermaid
 flowchart LR
   settings -- "settings.changed" --> bus((イベントバス))
   members -- "members.changed<br/>faces.changed" --> bus
-  face -- "faces.changed<br/>members.changed" --> bus
-  attendance -- "members.changed" --> bus
+  face -- "faces.changed<br/>members.changed<br/>upstream.enqueued" --> bus
+  attendance -- "members.changed<br/>upstream.enqueued" --> bus
+  upstream -- "members.changed<br/>faces.changed<br/>upstream.status" --> bus
+  bus -- "settings.changed<br/>upstream.enqueued" --> upstream
   monitor -- "monitor.sampled" --> bus
   vision -- "vision.models<br/>vision.handModels" --> bus
   bus -- "すべて" --> realtime
@@ -150,46 +156,60 @@ devcontainer(`.devcontainer/compose.yaml`)では、`DATABASE_URL=postgresql://ac
 
 ### members(メンバー)
 
-| 項目                 | 内容                                                                                         |
-| -------------------- | -------------------------------------------------------------------------------------------- |
-| 場所                 | `apps/server/src/modules/members/`                                                           |
-| 依存                 | `db`、`settings`、`bus`                                                                      |
-| 公開インターフェース | `MembersService`(`list()`、`create(name)`、`rename(id, name)`、`remove(id)`)                 |
-| ルート               | `GET /api/members`、`POST /api/members`、`PATCH /api/members/:id`、`DELETE /api/members/:id` |
+| 項目                 | 内容                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/members/`                                                                                          |
+| 依存                 | `db`、`settings`、`bus`                                                                                                     |
+| 公開インターフェース | `MembersService`(`list()`、`create(name)`、`rename(id, name)`、`remove(id)`、`merge(id, into)`)                             |
+| ルート               | `GET /api/members`、`POST /api/members`、`PATCH /api/members/:id`、`DELETE /api/members/:id`、`POST /api/members/:id/merge` |
 
 - メンバーの一覧(追加した順)・追加・名前の変更・削除。DB の行(`MemberRecord`、顔の数つき)を API の形 `MemberView` に直して返す(`toMemberView`)。
 - 追加した人の最初の状態は、設定 `registration.initialStatus`(追加した人の最初の状態、既定 `left`)。名前は前後の空白を除く。
-- 上流 API とつながる前なので、メンバーはキオスクの顔の登録の画面で追加した人だけである。`upstreamId` と `iconUrl` は常に `null`(→ [設計方針](../overview/design-plan.md))。
+- メンバーは、上流 API から取り込んだ人(`upstreamId` と、あれば `iconUrl` が入る)と、キオスクの顔の登録の画面で追加した人(この端末だけのメンバー。`upstreamId` が `null`)がいる。取り込みは upstream モジュールが行う(→ [上流 API との連携](upstream.md))。
 - 変更のたびに `members.changed` を出す。削除した人に顔があれば `faces.changed` も出す。削除すると、顔ベクトルと在室状態の履歴も DB の `ON DELETE CASCADE` で消える。
 - 名前の変更と削除は、この端末だけのメンバー(`upstreamId` が `null`。`isLocalMember`)にしか許さない。上流 API のメンバーなら `UpstreamMemberError`(`types.ts`)を投げ、ルートが 409 にする。上流が正本なので、ここで変えても次の同期で戻ってしまうため。
+- `merge(id, into)` は、この端末だけのメンバーを上流のメンバーにまとめる。顔と在室状態の履歴を `into` に移し、`id` を消す(`lib/member-merge.ts`。取り込みで名前が一致したときと同じ処理)。同じ人・上流のメンバーをまとめようとした・まとめる先がこの端末だけのメンバー、のときは `MergeError` を投げ、ルートが 409 にする。いなければ 404。
 
 ### face(顔ベクトル)
 
 | 項目                 | 内容                                                                             |
 | -------------------- | -------------------------------------------------------------------------------- |
 | 場所                 | `apps/server/src/modules/face/`                                                  |
-| 依存                 | `db`、`bus`                                                                      |
+| 依存                 | `db`、`settings`、`bus`                                                          |
 | 公開インターフェース | `FaceService`(`gallery()`、`register(memberId, input)`、`removeLocal(memberId)`) |
 | ルート               | `GET /api/faces`、`PUT /api/faces/:memberId`、`DELETE /api/faces/:memberId`      |
 
 - `gallery()` は全員の顔ベクトルを、メンバーごとにまとめて返す。キオスクはこれを手元に持って照合する。
-- `register()` は、受け取ったベクトルを長さ 1 にそろえ(`normalize`。照合はコサイン類似度なので、内積だけで済むようにする)、`source: "local"` で保存する。既定(`replace: true`)ではその人の顔をすべて入れ替える。その人がいるかの確認・削除・追加・数え直しは 1 トランザクションで行う。すべて 0(長さ `MIN_FACE_VECTOR_NORM` 以下)のベクトルは `faceVectorSchema` が断るので、ルートが 400 を返し、`normalize` までは来ない。
+- `register()` は、受け取ったベクトルを長さ 1 にそろえ(`normalize`。照合はコサイン類似度なので、内積だけで済むようにする)、`source: "local"` で保存する。既定(`replace: true`)ではその人のキオスクで登録した顔をすべて入れ替える(上流から届いた顔は残す)。その人がいるかの確認・削除・追加・数え直しは 1 トランザクションで行う。すべて 0(長さ `MIN_FACE_VECTOR_NORM` 以下)のベクトルは `faceVectorSchema` が断るので、ルートが 400 を返し、`normalize` までは来ない。
 - 保存したら `faces.changed` と `members.changed`(顔の数が変わるため)を出す。
 - `removeLocal()` は、その人の顔のうちキオスクで登録したもの(`source: "local"`)だけを消し、消した数を返す。1 つでも消したら `faces.changed` と `members.changed` を出す。メンバーの操作の画面の「顔のデータを消す」で使う。
-- 上流 API への顔の送信は未実装(コードに「ここで送信キューに積む」というコメントだけがある)。
+- 上流とひも付いた人の顔を保存したら、同じトランザクションで上流への送信ジョブ(`face`)を積み、`upstream.enqueued` を出す。積むのは、設定 `upstream.enabled` と `upstream.sendFaces` がオンで、`upstream.faceEndpoint` が空でないときだけ(→ [上流 API との連携](upstream.md))。
 
 ### attendance(在室状態)
 
 | 項目                 | 内容                                            |
 | -------------------- | ----------------------------------------------- |
 | 場所                 | `apps/server/src/modules/attendance/`           |
-| 依存                 | `db`、`bus`                                     |
+| 依存                 | `db`、`settings`、`bus`                         |
 | 公開インターフェース | `AttendanceService`(`change(memberId, change)`) |
 | ルート               | `POST /api/attendance/:memberId`                |
 
 - 在室状態を変える。今の状態を読み、違っていればメンバーの `status` と `statusSince` を更新し、`AttendanceEvent` に履歴(前の状態・新しい状態・`trigger`・時刻)を残す。ここまでを 1 トランザクションで行う。
 - 同じ状態なら何もせず、`changed: false` として今の値を返す。`members.changed` は状態が変わったときだけ出す。
-- 上流 API への送信(送信キュー)は未実装。
+- 上流とひも付いた人の状態が変わったら、同じトランザクションで上流への送信ジョブ(`attendance`)を積み、`upstream.enqueued` を出す。積むのは、設定 `upstream.enabled` がオンで、`upstream.attendanceEndpoint` が空でないときだけ(→ [上流 API との連携](upstream.md))。
+
+### upstream(上流 API)
+
+| 項目                 | 内容                                                                                           |
+| -------------------- | ---------------------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/upstream/`                                                            |
+| 依存                 | `db`、`settings`、`bus`(テストでは HTTP クライアント・Socket.IO・repository・時計を差し替える) |
+| 公開インターフェース | `UpstreamService`(`status()`、`syncNow()`、`retryFailed()`、`start()`、`stop()`)               |
+| ルート               | `GET /api/upstream`、`POST /api/upstream/sync`、`POST /api/upstream/retry`                     |
+
+- メンバー一覧の全件同期、送信キュー(`upstream_jobs`)の送信、Socket.IO の通知の受け取りを行う。仕様は [上流 API との連携](upstream.md) にまとめている。
+- 取り込みと送信キューは、それぞれ `lib/runner.ts` の `createRunner` で動かす。同時に 2 本走らず、走っている途中に頼まれたら終わったあとにもう 1 回だけ走る。
+- 様子(`UpstreamStatus`)が変わるたびに `upstream.status` を出す。
 
 ### tts(読み上げ)
 
@@ -275,7 +295,7 @@ stateDiagram-v2
 | 公開   | `RealtimeHub`(`add`、`remove`、`broadcast`)                                  |
 | ルート | `GET /api/events`(WebSocket)                                                 |
 
-- `createRealtimeModule` がイベントバスの 6 つのイベントを購読し、`ServerEvent` に直して `hub.broadcast` で全接続に送る。`settings.changed` には `settings.snapshot()`(秘密の値は伏せたもの)を、`members.changed` には `members.list()` で読み直した一覧を付ける。
+- `createRealtimeModule` がイベントバスの 7 つのイベント(`upstream.enqueued` 以外)を購読し、`ServerEvent` に直して `hub.broadcast` で全接続に送る。`settings.changed` には `settings.snapshot()`(秘密の値は伏せたもの)を、`members.changed` には `members.list()` で読み直した一覧を付ける。
 - `RealtimeHub` は接続中の WebSocket を `Set` で持つ。送信に失敗した接続は外す。
 - ルートは `hono/bun` の `upgradeWebSocket` で接続を受け、開いたら `add`、閉じた・エラーなら `remove` する。クライアントからのメッセージは読まない。
 - メッセージの形は [HTTP API と WebSocket](../api/http-api.md) にある。
@@ -284,13 +304,12 @@ stateDiagram-v2
 
 設計にはあるが、まだコードがないモジュール。計画の詳細は [設計方針](../overview/design-plan.md) にある。
 
-| モジュール | 予定している役割                                                                                                                          |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `upstream` | 上流 API とのつなぎ口。メンバーの全件同期(ローカルの Postgres にミラー)、Socket.IO での変更の受信、送信キュー(outbox)による状態と顔の送信 |
-| `host`     | 画面の点灯・消灯、再起動・電源断、定時再起動。実行先を `sway` / `mock` で切り替える                                                       |
-| `logs`     | イベントログを Postgres に保存し、設定画面から見られるようにする                                                                          |
+| モジュール | 予定している役割                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------- |
+| `host`     | ディスプレイの電源の操作、再起動・電源断、定時再起動。実行先を `sway` / `mock` で切り替える |
+| `logs`     | イベントログを Postgres に保存し、設定画面から見られるようにする                            |
 
-設定には `upstream.*`(上流 API)、`display.*`(画面)、`system.*`(システム)など、これらのモジュールが使う予定の項目がすでにある。今どの項目が使われていないかは [設定](../settings/settings.md) にある。
+設定には `display.*`(画面)、`system.*`(システム)など、これらのモジュールが使う予定の項目がすでにある。今どの項目が使われていないかは [設定](../settings/settings.md) にある。
 
 ## テストの方針
 
@@ -302,18 +321,21 @@ stateDiagram-v2
 - `apps/server/src/testing/` にはテストだけで使う道具を置く。今は `build-zip.ts`(無圧縮と deflate のファイルを含む zip をメモリで組み立てる)だけで、本番のコードからは import しない。
 - イベントは、テストの中でイベントバスを購読して配列に記録し、出た順番を確かめる。
 - HTTP のルートを通したテストは、`app.request()` で直接呼ぶ(`face/routes.test.ts`、`lib/kiosk-static.test.ts`)。Prisma を使う repository のテストはない。
+- 上流 API には実際につながない。upstream のテストは、偽の HTTP クライアント・Socket.IO・メモリの repository で確かめる。
 
-| テスト                                             | 確かめていること                                                                                                                                                                             |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/server/src/modules/settings/service.test.ts` | 保存とイベント、不正な値が 1 つでもあれば保存しない、初期値と同じなら行を消す、reset、壊れた保存値でも起動する、履歴とキオスクへ送る値でトークンを伏せる、伏せた値が戻ってきたら保存値を残す |
-| `apps/server/src/modules/members/members.test.ts`  | 追加時の初期状態、顔の正規化と入れ替え、いない人への登録、長さ 0 のベクトル、削除で顔も消える、状態の履歴                                                                                    |
-| `apps/server/src/modules/tts/service.test.ts`      | 話す声だけを返す、設定の値の当てはめ、キャッシュと古いものからの破棄、上限を下げたらすぐ減らす・0 なら使わない、待つ時間は 2 つの呼び出しを合わせて 1 回分、VOICEVOX に届かないときの例外    |
-| `apps/server/src/modules/face/routes.test.ts`      | すべて 0 のベクトルは 400 で断り、保存しない                                                                                                                                                 |
-| `apps/server/src/modules/vision/service.test.ts`   | 取得と 3 つの展開、そろっていれば取得しない、失敗の理由と再試行の時刻、zip にないとき、取得元が空のとき                                                                                      |
-| `apps/server/src/modules/monitor/monitor.test.ts`  | `/proc` の読み解き、2 回目の取得での使用率と通信速度、隠すインターフェース、上流 API への `HEAD`、設定を続けて変えてもループが 1 本、古い結果で上書きしない                                  |
-| `apps/server/src/lib/zip.test.ts`                  | 無圧縮と deflate の取り出し、zip でないときのエラー                                                                                                                                          |
-| `apps/server/src/lib/env.test.ts`                  | `HOST` の既定(`127.0.0.1`)、`KIOSK_DIST_DIR` の指定と空の扱い、不正な値で止まる                                                                                                              |
-| `apps/server/src/lib/kiosk-static.test.ts`         | 画面のパスで `index.html`、ビルドしたファイルの配信、API が先に答える、dist の外は 404、どの応答にも COOP/COEP                                                                               |
+| テスト                                              | 確かめていること                                                                                                                                                                             |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/server/src/modules/settings/service.test.ts`  | 保存とイベント、不正な値が 1 つでもあれば保存しない、初期値と同じなら行を消す、reset、壊れた保存値でも起動する、履歴とキオスクへ送る値でトークンを伏せる、伏せた値が戻ってきたら保存値を残す |
+| `apps/server/src/modules/members/members.test.ts`   | 追加時の初期状態、顔の正規化と入れ替え(上流の顔は残す)、いない人への登録、長さ 0 のベクトル、削除で顔も消える、状態の履歴、上流への送信ジョブを積む条件、まとめ                              |
+| `apps/server/src/modules/upstream/upstream.test.ts` | 一覧の読み取り、取り込みの計画(足す・直す・ひも付け・まとめ・消す・送信待ち・顔の入れ替え)、送信キュー(本文と URL・間引き・送り直し・断られたら止める)、通知、Socket.IO の設定               |
+| `apps/server/src/lib/runner.test.ts`                | 同時に 1 本だけ走る、途中の頼みを 1 回にまとめる、次の予約、止めたあと                                                                                                                       |
+| `apps/server/src/modules/tts/service.test.ts`       | 話す声だけを返す、設定の値の当てはめ、キャッシュと古いものからの破棄、上限を下げたらすぐ減らす・0 なら使わない、待つ時間は 2 つの呼び出しを合わせて 1 回分、VOICEVOX に届かないときの例外    |
+| `apps/server/src/modules/face/routes.test.ts`       | すべて 0 のベクトルは 400 で断り、保存しない                                                                                                                                                 |
+| `apps/server/src/modules/vision/service.test.ts`    | 取得と 3 つの展開、そろっていれば取得しない、失敗の理由と再試行の時刻、zip にないとき、取得元が空のとき                                                                                      |
+| `apps/server/src/modules/monitor/monitor.test.ts`   | `/proc` の読み解き、2 回目の取得での使用率と通信速度、隠すインターフェース、上流 API への `HEAD`、設定を続けて変えてもループが 1 本、古い結果で上書きしない                                  |
+| `apps/server/src/lib/zip.test.ts`                   | 無圧縮と deflate の取り出し、zip でないときのエラー                                                                                                                                          |
+| `apps/server/src/lib/env.test.ts`                   | `HOST` の既定(`127.0.0.1`)、`KIOSK_DIST_DIR` の指定と空の扱い、不正な値で止まる                                                                                                              |
+| `apps/server/src/lib/kiosk-static.test.ts`          | 画面のパスで `index.html`、ビルドしたファイルの配信、API が先に答える、dist の外は 404、どの応答にも COOP/COEP                                                                               |
 
 型チェックは `bun run typecheck`、lint と整形は Biome(`bun run lint` / `bun run format`)で行う(→ [開発環境とコマンド](../system/development.md))。
 
@@ -325,4 +347,5 @@ stateDiagram-v2
 - [効果音と読み上げ](../audio/sound-and-speech.md)
 - [ブラウザ内推論](../vision/inference.md)
 - [全体像](../overview/architecture.md)
+- [上流 API との連携](upstream.md)
 - [設計方針](../overview/design-plan.md)

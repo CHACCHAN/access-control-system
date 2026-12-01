@@ -5,12 +5,12 @@
 サーバーのデータは PostgreSQL に置き、Prisma 7 で読み書きする。
 
 - スキーマは `apps/server/prisma/schema.prisma`、マイグレーションは `apps/server/prisma/migrations/`、Prisma CLI の設定は `apps/server/prisma.config.ts`。
-- テーブルは `settings`、`setting_revisions`、`members`、`face_descriptors`、`attendance_events` の 5 つ。
+- テーブルは `settings`、`setting_revisions`、`members`、`face_descriptors`、`attendance_events`、`upstream_jobs` の 6 つ。
 - 設定は初期値から変更した項目だけを保存し、変更のたびに履歴を残す。初期値はコード(`packages/contracts/src/settings/sections.ts`)が持つ。
 - 在室状態を変えるたびに、変更の履歴を `attendance_events` に残す。
 - 顔は画像ではなく、512 次元の顔ベクトル(長さ 1 にそろえたもの)だけを保存する。
 - Redis は開発環境で起動しているが、サーバーはまだ使っていない。
-- 上流 API のミラー・送信キュー・ログのテーブルは未実装である(→ [設計方針](../overview/design-plan.md))。
+- 上流 API のメンバーは `members` にミラーし、上流への送信は `upstream_jobs`(送信キュー)に積んでから送る(→ [上流 API との連携](upstream.md))。ログのテーブルは未実装である(→ [設計方針](../overview/design-plan.md))。
 
 開発環境(`.devcontainer/compose.yaml`)の PostgreSQL は `postgres:18.7` イメージで、データは `.devcontainer/data/postgres` に bind している(git の対象外)。接続先はサーバーの環境変数 `DATABASE_URL`(→ [サーバーのモジュール](modules.md) の環境変数の節)。
 
@@ -55,33 +55,33 @@
 
 ### `members`(`Member`)
 
-キオスクに出すメンバー。上流 API とつながる前は、キオスクの顔の登録の画面で追加した人だけを持つ。
+キオスクに出すメンバー。上流 API から取り込んだ人(`upstreamId` が入る)と、キオスクの顔の登録の画面で追加した人(この端末だけのメンバー。`upstreamId` が NULL)を持つ。
 
-| 列            | 型                   | NULL | 既定値                | 内容                                                                                           |
-| ------------- | -------------------- | ---- | --------------------- | ---------------------------------------------------------------------------------------------- |
-| `id`          | `UUID`               | 不可 | Prisma が UUID を作る | 主キー                                                                                         |
-| `upstreamId`  | `TEXT`               | 可   | —                     | 上流 API のメンバー ID。一意(`members_upstreamId_key`。NULL は何行あってもよい)。今は常に NULL |
-| `name`        | `TEXT`               | 不可 | —                     | 名前(API で前後の空白を除き、1〜64 文字に制限)                                                 |
-| `status`      | `"AttendanceStatus"` | 不可 | —                     | 今の在室状態。追加時は設定 `registration.initialStatus`(追加した人の最初の状態、既定 `left`)   |
-| `statusSince` | `TIMESTAMP(3)`       | 不可 | `CURRENT_TIMESTAMP`   | 今の状態になった時刻                                                                           |
-| `iconUrl`     | `TEXT`               | 可   | —                     | アイコンの URL。今は常に NULL(上流とつながったら使う予定)                                      |
-| `raw`         | `JSONB`              | 可   | —                     | 上流から受け取った JSON そのもの。今は常に NULL(ミラーを作るときに使う予定)                    |
-| `createdAt`   | `TIMESTAMP(3)`       | 不可 | `CURRENT_TIMESTAMP`   | 追加した時刻。一覧はこの昇順(同時なら `id` の昇順)に並べる                                     |
-| `updatedAt`   | `TIMESTAMP(3)`       | 不可 | Prisma が入れる       | 最後に変えた時刻                                                                               |
+| 列            | 型                   | NULL | 既定値                | 内容                                                                                         |
+| ------------- | -------------------- | ---- | --------------------- | -------------------------------------------------------------------------------------------- |
+| `id`          | `UUID`               | 不可 | Prisma が UUID を作る | 主キー                                                                                       |
+| `upstreamId`  | `TEXT`               | 可   | —                     | 上流 API のメンバー ID。一意(`members_upstreamId_key`。NULL は何行あってもよい)              |
+| `name`        | `TEXT`               | 不可 | —                     | 名前(API で前後の空白を除き、1〜64 文字に制限)                                               |
+| `status`      | `"AttendanceStatus"` | 不可 | —                     | 今の在室状態。追加時は設定 `registration.initialStatus`(追加した人の最初の状態、既定 `left`) |
+| `statusSince` | `TIMESTAMP(3)`       | 不可 | `CURRENT_TIMESTAMP`   | 今の状態になった時刻                                                                         |
+| `iconUrl`     | `TEXT`               | 可   | —                     | 写真の URL。上流から取り込んだ人で、上流が写真を持っていれば入る                             |
+| `raw`         | `JSONB`              | 可   | —                     | 上流から受け取った 1 人分の JSON そのもの。この端末だけのメンバーは NULL                     |
+| `createdAt`   | `TIMESTAMP(3)`       | 不可 | `CURRENT_TIMESTAMP`   | 追加した時刻。一覧はこの昇順(同時なら `id` の昇順)に並べる                                   |
+| `updatedAt`   | `TIMESTAMP(3)`       | 不可 | Prisma が入れる       | 最後に変えた時刻                                                                             |
 
-関係: `faces`(`FaceDescriptor` の一覧)、`attendance`(`AttendanceEvent` の一覧)。
+関係: `faces`(`FaceDescriptor` の一覧)、`attendance`(`AttendanceEvent` の一覧)、`upstreamJobs`(`UpstreamJob` の一覧)。
 
 ### `face_descriptors`(`FaceDescriptor`)
 
 照合に使う顔ベクトル。1 人に複数持てる(顔の登録では既定で 5 枚撮る)。
 
-| 列          | 型                   | NULL   | 既定値              | 内容                                                                         |
-| ----------- | -------------------- | ------ | ------------------- | ---------------------------------------------------------------------------- |
-| `id`        | `SERIAL`             | 不可   | 連番                | 主キー。`GET /api/faces` はこの順に読む                                      |
-| `memberId`  | `UUID`               | 不可   | —                   | `members.id` への外部キー                                                    |
-| `vector`    | `DOUBLE PRECISION[]` | (下記) | —                   | ArcFace(`w600k_r50`)の 512 次元のベクトル。保存前に長さ 1 にそろえる         |
-| `source`    | `TEXT`               | 不可   | —                   | `local`(キオスクで撮った)/ `upstream`(上流から受け取った)。今は `local` だけ |
-| `createdAt` | `TIMESTAMP(3)`       | 不可   | `CURRENT_TIMESTAMP` | 保存した時刻                                                                 |
+| 列          | 型                   | NULL   | 既定値              | 内容                                                                 |
+| ----------- | -------------------- | ------ | ------------------- | -------------------------------------------------------------------- |
+| `id`        | `SERIAL`             | 不可   | 連番                | 主キー。`GET /api/faces` はこの順に読む                              |
+| `memberId`  | `UUID`               | 不可   | —                   | `members.id` への外部キー                                            |
+| `vector`    | `DOUBLE PRECISION[]` | (下記) | —                   | ArcFace(`w600k_r50`)の 512 次元のベクトル。保存前に長さ 1 にそろえる |
+| `source`    | `TEXT`               | 不可   | —                   | `local`(キオスクで撮った)/ `upstream`(上流から受け取った。1 人 1 つ) |
+| `createdAt` | `TIMESTAMP(3)`       | 不可   | `CURRENT_TIMESTAMP` | 保存した時刻                                                         |
 
 - インデックス: `memberId`(`face_descriptors_memberId_idx`)。
 - `vector` は pgvector ではなく、ふつうの浮動小数点の配列である。照合はキオスクのブラウザで行うので、DB で類似度を計算することはない。次元数(512)と値が有限であることは API(`faceVectorSchema`)で確かめ、DB では制約を付けていない(Prisma のリスト型なので、マイグレーションの SQL にも `NOT NULL` がない)。
@@ -90,16 +90,34 @@
 
 在室状態の変更履歴(→ 後述の「状態変更の履歴」)。
 
-| 列         | 型                   | NULL | 既定値              | 内容                                                                                                                                              |
-| ---------- | -------------------- | ---- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`       | `SERIAL`             | 不可 | 連番                | 主キー                                                                                                                                            |
-| `memberId` | `UUID`               | 不可 | —                   | `members.id` への外部キー                                                                                                                         |
-| `from`     | `"AttendanceStatus"` | 可   | —                   | 変える前の状態。今のコードは常に入れる                                                                                                            |
-| `to`       | `"AttendanceStatus"` | 不可 | —                   | 変えたあとの状態                                                                                                                                  |
-| `trigger`  | `TEXT`               | 不可 | —                   | 何で変えたか。`tap`(本人確認の画面のボタン)/ `gesture`(手の形)/ `board`(一覧でメンバーを押した)。上流から変わったときの `upstream` は予定(未実装) |
-| `at`       | `TIMESTAMP(3)`       | 不可 | `CURRENT_TIMESTAMP` | 変えた時刻。`members.statusSince` と同じ値を入れる                                                                                                |
+| 列         | 型                   | NULL | 既定値              | 内容                                                                                                                                        |
+| ---------- | -------------------- | ---- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`       | `SERIAL`             | 不可 | 連番                | 主キー                                                                                                                                      |
+| `memberId` | `UUID`               | 不可 | —                   | `members.id` への外部キー                                                                                                                   |
+| `from`     | `"AttendanceStatus"` | 可   | —                   | 変える前の状態。今のコードは常に入れる                                                                                                      |
+| `to`       | `"AttendanceStatus"` | 不可 | —                   | 変えたあとの状態                                                                                                                            |
+| `trigger`  | `TEXT`               | 不可 | —                   | 何で変えたか。`tap`(本人確認の画面のボタン)/ `gesture`(手の形)/ `board`(一覧でメンバーを押した)/ `upstream`(上流の取り込みか通知で変わった) |
+| `at`       | `TIMESTAMP(3)`       | 不可 | `CURRENT_TIMESTAMP` | 変えた時刻。`members.statusSince` と同じ値を入れる                                                                                          |
 
 インデックス: `(memberId, at)`(`attendance_events_memberId_at_idx`)。
+
+### `upstream_jobs`(`UpstreamJob`)
+
+上流 API への送信キュー(→ [上流 API との連携](upstream.md))。状態の変更と顔の登録を、保存と同じトランザクションで積む。送れたら行を消す。
+
+| 列              | 型             | NULL | 既定値              | 内容                                                                                                                     |
+| --------------- | -------------- | ---- | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `id`            | `SERIAL`       | 不可 | 連番                | 主キー。この順に送る                                                                                                     |
+| `kind`          | `TEXT`         | 不可 | —                   | `attendance`(状態の変更)/ `face`(顔の登録)                                                                               |
+| `memberId`      | `UUID`         | 不可 | —                   | `members.id` への外部キー。送るときに、その人の `upstreamId` と名前を読む                                                |
+| `payload`       | `JSONB`        | 不可 | —                   | `attendance` は `{ "status": "present" }` のように変えたあとの状態。`face` は `{}`(送るときにその人の顔の平均を計算する) |
+| `state`         | `TEXT`         | 不可 | `'pending'`         | `pending`(送るのを待っている)/ `failed`(上流に断られたので止めた)                                                        |
+| `attempts`      | `INTEGER`      | 不可 | `0`                 | 送ろうとして失敗した回数。送り直しの待ち時間はこの回数で倍々に延ばす                                                     |
+| `nextAttemptAt` | `TIMESTAMP(3)` | 不可 | `CURRENT_TIMESTAMP` | この時刻より前には送らない                                                                                               |
+| `lastError`     | `TEXT`         | 可   | —                   | 最後に送れなかった理由                                                                                                   |
+| `createdAt`     | `TIMESTAMP(3)` | 不可 | `CURRENT_TIMESTAMP` | 積んだ時刻                                                                                                               |
+
+インデックス: `(state, id)`(`upstream_jobs_state_id_idx`。送るジョブを古い順に読む)、`(memberId, kind, state)`(`upstream_jobs_memberId_kind_state_idx`。送信待ちの人を調べる)。
 
 ### 列挙型 `AttendanceStatus`
 
@@ -111,10 +129,12 @@
 | ---------------------------- | ------------ | --------------------------------- | ----------------------------- |
 | `face_descriptors.memberId`  | `members.id` | 一緒に消える(`ON DELETE CASCADE`) | 追従する(`ON UPDATE CASCADE`) |
 | `attendance_events.memberId` | `members.id` | 一緒に消える(`ON DELETE CASCADE`) | 追従する(`ON UPDATE CASCADE`) |
+| `upstream_jobs.memberId`     | `members.id` | 一緒に消える(`ON DELETE CASCADE`) | 追従する(`ON UPDATE CASCADE`) |
 
 - メンバーを消す(`DELETE /api/members/:id`)と、その人の顔ベクトルと在室状態の履歴は DB の外部キーの働きで消える。members の repository は `members` の行を消すだけで、子の行を自分では消さない。
 - 論理削除(消した印を付けて残す)はしない。消したメンバーの履歴は残らない。
-- 顔の登録で `replace: true`(既定)のときは、その人の `face_descriptors` を全部消してから入れ直す。
+- 顔の登録で `replace: true`(既定)のときは、その人の `face_descriptors` のうち `source = 'local'` を全部消してから入れ直す(上流から届いた顔は残す)。
+- メンバーをまとめる(取り込みで名前が一致したとき・`POST /api/members/:id/merge`)ときは、`face_descriptors` と `attendance_events` の `memberId` をまとめる先に付け替えてから、元の人を消す(`apps/server/src/lib/member-merge.ts`)。元の人の送信待ちのジョブは一緒に消える。
 - `settings` と `setting_revisions` はほかのテーブルと関係を持たない。`settings` の行を消すことは「その項目を初期値に戻す」ことと同じである。
 
 ## マイグレーション
@@ -125,6 +145,7 @@
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `20261126153900_init_settings`            | `settings` と `setting_revisions` を作り、`(key, changedAt)` のインデックスを付ける                                                                                                       |
 | `20261127042020_members_faces_attendance` | 列挙型 `AttendanceStatus`、`members`・`face_descriptors`・`attendance_events` を作り、`upstreamId` の一意インデックス、`memberId` 系のインデックス、外部キー(`ON DELETE CASCADE`)を付ける |
+| `20261127090629_upstream_jobs`            | 送信キュー `upstream_jobs` を作り、`(state, id)` と `(memberId, kind, state)` のインデックス、外部キー(`ON DELETE CASCADE`)を付ける                                                       |
 
 各フォルダの `migration.sql` が実際に流れる SQL である。`migration_lock.toml`(`provider = "postgresql"`)は Prisma が管理するファイルなので手で直さない。
 
@@ -152,7 +173,7 @@
 
 - **開発環境**: 最初に環境を作ったときと、ほかの人のマイグレーションを取ってきたときに `bun run db:deploy` を実行する。サーバーは起動時にマイグレーションを当てない。テーブルがないと、起動の最初(settings モジュールが保存済みの設定を読むところ)で失敗する。
 - `migrate dev` は、DB の状態がマイグレーションの記録と食い違っていると DB を作り直す(全データを消す)ことを提案する。消してよいか分からないときは中断する。
-- **本番(未実装)**: app の起動時に `prisma migrate deploy` を流す予定である(→ [設計方針](../overview/design-plan.md))。
+- **本番**: app のコンテナの起動時に、`prod/entrypoint.sh` が `prisma migrate deploy` を流してからサーバーを起動する(→ [本番機](../system/production.md))。
 
 ## 設定の保存の仕方
 
@@ -189,7 +210,8 @@ flowchart TD
 3. 違えば、`members` の `status` と `statusSince`(今の時刻)を更新し、`attendance_events` に `from`(前の状態)・`to`(新しい状態)・`trigger`・`at`(`statusSince` と同じ時刻)を 1 行足す。
 4. トランザクションを終え、イベントバスに `members.changed` を出す。
 
-- `trigger` は API(`statusChangeSchema`)で `tap`・`gesture`・`board` に限っている。列は `TEXT` なので、上流から変わったときの `upstream` をあとから足せる。
+- `trigger` は API(`statusChangeSchema`)で `tap`・`gesture`・`board` に限っている。`upstream` は、上流の取り込みか通知で変わったときに upstream モジュールだけが書く(このときは送信キューに積まない)。
+- 上流とひも付いた人の状態を API で変えたときは、同じトランザクションで `upstream_jobs` に `attendance` のジョブを積む(→ [上流 API との連携](upstream.md))。
 - 履歴を見る API や画面はまだない(未実装)。今は SQL で直接見る。
 
 ```sql
@@ -206,21 +228,20 @@ LIMIT 20;
 
 **今は使っていない。** 開発環境の compose は `redis:8.12.0` を起動し(データは `.devcontainer/data/redis`)、workspace に `REDIS_URL=redis://redis:6379` を渡しているが、サーバーの `apps/server/src/lib/env.ts` は `REDIS_URL` を読まず、Redis のクライアントも依存関係にない。読み上げの音声のキャッシュもサーバーのメモリに持っている。
 
-設計では、送信キューのジョブを登録したときに送信処理を起こす pub/sub、一時的な状態、キャッシュに使う予定である(→ [設計方針](../overview/design-plan.md))。
+送信キューのジョブを積んだときに送信処理を起こすのは、Redis の pub/sub ではなくプロセス内のイベントバス(`upstream.enqueued`)にした(キオスクは 1 台・1 プロセスのため)。一時的な状態やキャッシュに要るようになったら使う。
 
 ## まだないテーブル
 
-設計にはあるが、まだスキーマにないもの。上流 API との連携やログのモジュールを作るときに足す(→ [設計方針](../overview/design-plan.md))。
+設計にはあるが、まだスキーマにないもの。ログのモジュールを作るときに足す(→ [設計方針](../overview/design-plan.md))。
 
-| モデル              | 予定している用途                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------- |
-| `OutboxJob`         | 上流 API への送信キュー(種類、送る中身、状態、試した回数、次に試す時刻、最後のエラー) |
-| `UpstreamSyncState` | 上流との同期の状態(最後に全件同期した時刻、最後に通知を受けた時刻、最後のエラー)      |
-| `EventLog`          | アプリのログ(レベル、出どころ、メッセージ、付随する情報、時刻)                        |
+| モデル     | 予定している用途                                               |
+| ---------- | -------------------------------------------------------------- |
+| `EventLog` | アプリのログ(レベル、出どころ、メッセージ、付随する情報、時刻) |
 
 ## 関連文書
 
 - [サーバーのモジュール](modules.md)
+- [上流 API との連携](upstream.md)
 - [HTTP API と WebSocket](../api/http-api.md)
 - [設定](../settings/settings.md)
 - [顔の登録](../face-auth/face-registration.md)

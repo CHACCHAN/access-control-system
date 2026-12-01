@@ -1,5 +1,6 @@
 import type { AttendanceStatus } from "@acs/contracts";
 import type { Db } from "../../lib/db";
+import { mergeMemberInto } from "../../lib/member-merge";
 
 /** DB から読んだメンバー(顔の数つき) */
 export interface MemberRecord {
@@ -25,6 +26,16 @@ export interface MembersRepository {
   rename(id: string, name: string): Promise<MemberRecord | null>;
   /** 消せたら、その人の顔の数を返す */
   remove(id: string): Promise<{ faceCount: number } | null>;
+  /**
+   * この端末のメンバー(from)を上流のメンバー(into)にまとめる。顔と履歴を移して from を消す。
+   * どちらかがいない、from が上流のメンバー、into がこの端末のメンバーなら、その理由を返す
+   */
+  merge(
+    fromId: string,
+    intoId: string,
+  ): Promise<
+    { ok: true; faces: number } | { ok: false; reason: "missing" | "notLocal" | "notUpstream" }
+  >;
 }
 
 export function createMembersRepository(db: Db): MembersRepository {
@@ -52,6 +63,19 @@ export function createMembersRepository(db: Db): MembersRepository {
       const row = await db.member.findUnique({ where: { id }, include: withFaceCount });
       return row ? toRecord(row) : null;
     },
+
+    merge: (fromId, intoId) =>
+      db.$transaction(async (tx) => {
+        const [from, into] = await Promise.all([
+          tx.member.findUnique({ where: { id: fromId }, select: { upstreamId: true } }),
+          tx.member.findUnique({ where: { id: intoId }, select: { upstreamId: true } }),
+        ]);
+        if (!from || !into) return { ok: false as const, reason: "missing" as const };
+        if (from.upstreamId !== null) return { ok: false as const, reason: "notLocal" as const };
+        if (into.upstreamId === null) return { ok: false as const, reason: "notUpstream" as const };
+        const { faces } = await mergeMemberInto(tx, fromId, intoId);
+        return { ok: true as const, faces };
+      }),
 
     async remove(id) {
       return db.$transaction(async (tx) => {

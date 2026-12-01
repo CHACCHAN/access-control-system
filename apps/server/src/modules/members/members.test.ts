@@ -3,6 +3,7 @@ import {
   type AttendanceStatus,
   DEFAULT_SETTINGS,
   FACE_VECTOR_LENGTH,
+  type Settings,
   type StatusChange,
 } from "@acs/contracts";
 import { EventBus } from "../../lib/event-bus";
@@ -13,13 +14,15 @@ import { createFaceService, normalize } from "../face/service";
 import type { SettingsService } from "../settings";
 import type { MemberRecord, MembersRepository } from "./repository";
 import { createMembersService } from "./service";
-import { UpstreamMemberError } from "./types";
+import { MergeError, UpstreamMemberError } from "./types";
 
 /** DB の代わりに、メンバー・顔・履歴をメモリで持つ */
 function memoryDb() {
   const members = new Map<string, MemberRecord>();
-  const faces: { memberId: string; vector: number[] }[] = [];
+  const faces: { memberId: string; vector: number[]; source: "local" | "upstream" }[] = [];
   const history: { memberId: string; from: AttendanceStatus; to: AttendanceStatus }[] = [];
+  /** 上流への送信キューに積んだもの */
+  const jobs: { kind: "attendance" | "face"; memberId: string }[] = [];
   let seq = 0;
   const faceCount = (id: string) => faces.filter((f) => f.memberId === id).length;
   const view = (m: MemberRecord) => ({ ...m, faceCount: faceCount(m.id) });
@@ -58,52 +61,79 @@ function memoryDb() {
       for (let i = faces.length - 1; i >= 0; i--) if (faces[i]?.memberId === id) faces.splice(i, 1);
       return { faceCount: count };
     },
+    merge: async (fromId, intoId) => {
+      const from = members.get(fromId);
+      const into = members.get(intoId);
+      if (!from || !into) return { ok: false, reason: "missing" };
+      if (from.upstreamId !== null) return { ok: false, reason: "notLocal" };
+      if (into.upstreamId === null) return { ok: false, reason: "notUpstream" };
+      let moved = 0;
+      for (const face of faces) {
+        if (face.memberId === fromId) {
+          face.memberId = intoId;
+          moved += 1;
+        }
+      }
+      for (const event of history) if (event.memberId === fromId) event.memberId = intoId;
+      members.delete(fromId);
+      return { ok: true, faces: moved };
+    },
   };
 
   const faceRepo: FaceRepository = {
     all: async () => faces,
-    save: async (memberId, vectors, { replace }) => {
-      if (!members.has(memberId)) return null;
+    save: async (memberId, vectors, { replace, source, outbox }) => {
+      const member = members.get(memberId);
+      if (!member) return null;
       if (replace) {
         for (let i = faces.length - 1; i >= 0; i--) {
-          if (faces[i]?.memberId === memberId) faces.splice(i, 1);
+          if (faces[i]?.memberId === memberId && faces[i]?.source === source) faces.splice(i, 1);
         }
       }
-      for (const vector of vectors) faces.push({ memberId, vector });
-      return faceCount(memberId);
+      for (const vector of vectors) faces.push({ memberId, vector, source });
+      const queued = outbox && member.upstreamId !== null;
+      if (queued) jobs.push({ kind: "face", memberId });
+      return { count: faceCount(memberId), queued };
     },
     removeLocal: async (memberId) => {
       if (!members.has(memberId)) return null;
       const before = faces.length;
       for (let i = faces.length - 1; i >= 0; i--) {
-        if (faces[i]?.memberId === memberId) faces.splice(i, 1);
+        if (faces[i]?.memberId === memberId && faces[i]?.source === "local") faces.splice(i, 1);
       }
       return before - faces.length;
     },
   };
 
   const attendanceRepo: AttendanceRepository = {
-    change: async (memberId, { status }: StatusChange) => {
+    change: async (memberId, { status }: StatusChange, { outbox }) => {
       const m = members.get(memberId);
       if (!m) return null;
-      if (m.status === status) return { status, since: m.statusSince, changed: false };
+      if (m.status === status) {
+        return { status, since: m.statusSince, changed: false, queued: false };
+      }
       history.push({ memberId, from: m.status, to: status });
       m.status = status;
       m.statusSince = new Date();
-      return { status, since: m.statusSince, changed: true };
+      const queued = outbox && m.upstreamId !== null;
+      if (queued) jobs.push({ kind: "attendance", memberId });
+      return { status, since: m.statusSince, changed: true, queued };
     },
   };
 
-  return { membersRepo, faceRepo, attendanceRepo, history, faces, records: members };
+  return { membersRepo, faceRepo, attendanceRepo, history, faces, jobs, records: members };
 }
 
-const settings = {
-  current: () => DEFAULT_SETTINGS,
-} as unknown as SettingsService;
+/** 上流 API の設定だけを変えた設定 */
+function settingsWith(upstream: Partial<Settings["upstream"]> = {}) {
+  const current = { ...DEFAULT_SETTINGS, upstream: { ...DEFAULT_SETTINGS.upstream, ...upstream } };
+  return { current: () => current } as unknown as SettingsService;
+}
 
-function setup() {
+function setup(upstream: Partial<Settings["upstream"]> = {}) {
   const db = memoryDb();
   const bus = new EventBus();
+  const settings = settingsWith(upstream);
   const events: string[] = [];
   bus.on("members.changed", () => {
     events.push("members");
@@ -111,12 +141,21 @@ function setup() {
   bus.on("faces.changed", () => {
     events.push("faces");
   });
+  bus.on("upstream.enqueued", () => {
+    events.push("enqueued");
+  });
+  /** 上流のメンバーにする(取り込みの代わり) */
+  const linkUpstream = (id: string, upstreamId: string) => {
+    const record = db.records.get(id);
+    if (record) record.upstreamId = upstreamId;
+  };
   return {
     ...db,
     events,
+    linkUpstream,
     members: createMembersService({ repository: db.membersRepo, settings, bus }),
-    face: createFaceService({ repository: db.faceRepo, bus }),
-    attendance: createAttendanceService({ repository: db.attendanceRepo, bus }),
+    face: createFaceService({ repository: db.faceRepo, settings, bus }),
+    attendance: createAttendanceService({ repository: db.attendanceRepo, settings, bus }),
   };
 }
 
@@ -193,10 +232,9 @@ describe("members / face / attendance", () => {
   });
 
   test("上流 API のメンバーは、名前の変更も削除もできない", async () => {
-    const { members, records } = setup();
+    const { members, linkUpstream } = setup();
     const { id } = await members.create("千葉 太郎");
-    const record = records.get(id);
-    if (record) record.upstreamId = "u-1";
+    linkUpstream(id, "u-1");
     await expect(members.rename(id, "千葉 次郎")).rejects.toBeInstanceOf(UpstreamMemberError);
     await expect(members.remove(id)).rejects.toBeInstanceOf(UpstreamMemberError);
     expect(await members.list()).toHaveLength(1);
@@ -215,5 +253,91 @@ describe("members / face / attendance", () => {
     await attendance.change(id, { status: "present", trigger: "gesture" });
     expect(history).toHaveLength(1);
     expect(events).toEqual(["members"]);
+  });
+
+  test("上流の顔は、この端末での登録の入れ替えや顔のデータの削除では消さない", async () => {
+    const { members, face, faces } = setup();
+    const { id } = await members.create("千葉 太郎");
+    faces.push({ memberId: id, vector: vector(9), source: "upstream" });
+    expect(await face.register(id, { vectors: [vector(1)], replace: true })).toEqual({ count: 2 });
+    expect(await face.removeLocal(id)).toEqual({ count: 1 });
+    expect(faces.map((f) => f.source)).toEqual(["upstream"]);
+  });
+});
+
+describe("上流への送信キュー", () => {
+  const endpoints = {
+    attendanceEndpoint: "https://upstream.test/attendance",
+    faceEndpoint: "https://upstream.test/faces",
+  };
+
+  test("上流のメンバーの状態を変えると積み、upstream.enqueued を出す", async () => {
+    const { members, attendance, jobs, events, linkUpstream } = setup(endpoints);
+    const { id } = await members.create("千葉 太郎");
+    linkUpstream(id, "u-1");
+    events.length = 0;
+    await attendance.change(id, { status: "present", trigger: "tap" });
+    expect(jobs).toEqual([{ kind: "attendance", memberId: id }]);
+    expect(events).toEqual(["members", "enqueued"]);
+  });
+
+  test("この端末だけのメンバー・送り先が空・つなぐ設定がオフなら積まない", async () => {
+    for (const upstream of [endpoints, {}, { ...endpoints, enabled: false }]) {
+      const { members, attendance, jobs, linkUpstream } = setup(upstream);
+      const local = await members.create("千葉 太郎");
+      const linked = await members.create("千葉 花子");
+      if (upstream === endpoints) {
+        await attendance.change(local.id, { status: "present", trigger: "tap" });
+        expect(jobs).toHaveLength(0);
+        continue;
+      }
+      linkUpstream(linked.id, "u-2");
+      await attendance.change(linked.id, { status: "present", trigger: "tap" });
+      expect(jobs).toHaveLength(0);
+    }
+  });
+
+  test("上流のメンバーの顔を登録すると積む。送らない設定なら積まない", async () => {
+    const sending = setup(endpoints);
+    const a = await sending.members.create("千葉 太郎");
+    sending.linkUpstream(a.id, "u-1");
+    await sending.face.register(a.id, { vectors: [vector(1)], replace: true });
+    expect(sending.jobs).toEqual([{ kind: "face", memberId: a.id }]);
+
+    const quiet = setup({ ...endpoints, sendFaces: false });
+    const b = await quiet.members.create("千葉 太郎");
+    quiet.linkUpstream(b.id, "u-1");
+    await quiet.face.register(b.id, { vectors: [vector(1)], replace: true });
+    expect(quiet.jobs).toHaveLength(0);
+  });
+});
+
+describe("メンバーをまとめる", () => {
+  test("この端末のメンバーの顔と履歴を、上流のメンバーに移して消す", async () => {
+    const { members, face, attendance, history, faces, events, linkUpstream } = setup();
+    const local = await members.create("ちば たろう");
+    const upstream = await members.create("千葉 太郎");
+    linkUpstream(upstream.id, "u-1");
+    await face.register(local.id, { vectors: [vector(1), vector(2)], replace: true });
+    await attendance.change(local.id, { status: "present", trigger: "board" });
+    events.length = 0;
+
+    const merged = await members.merge(local.id, upstream.id);
+    expect(merged).toMatchObject({ id: upstream.id, faceCount: 2 });
+    expect(faces.every((f) => f.memberId === upstream.id)).toBe(true);
+    expect(history[0]?.memberId).toBe(upstream.id);
+    expect((await members.list()).map((m) => m.id)).toEqual([upstream.id]);
+    expect(events).toEqual(["members", "faces"]);
+  });
+
+  test("上流のメンバーを動かす・この端末のメンバーにまとめる・同じ人は 409 のもと(MergeError)", async () => {
+    const { members, linkUpstream } = setup();
+    const a = await members.create("A");
+    const b = await members.create("B");
+    await expect(members.merge(a.id, b.id)).rejects.toBeInstanceOf(MergeError);
+    await expect(members.merge(a.id, a.id)).rejects.toBeInstanceOf(MergeError);
+    linkUpstream(a.id, "u-1");
+    await expect(members.merge(a.id, b.id)).rejects.toBeInstanceOf(MergeError);
+    expect(await members.merge(b.id, "00000000-0000-4000-8000-000000000099")).toBeNull();
   });
 });

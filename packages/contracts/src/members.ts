@@ -2,8 +2,8 @@ import { z } from "zod";
 import { type AttendanceStatus, attendanceStatusSchema } from "./attendance";
 
 /**
- * キオスクに出すメンバー。上流 API とつながる前は、キオスクで追加した人だけになる。
- * 上流とつながったら upstreamId でひも付ける(docs/overview/design-plan.md の上流 API とのミラーと送信キュー)。
+ * キオスクに出すメンバー。上流 API から取り込んだ人(upstreamId あり)と、
+ * この端末で追加した人(upstreamId が null)がいる(docs/server/upstream.md)。
  */
 export interface MemberView {
   id: string;
@@ -58,7 +58,7 @@ export type StatusChange = z.infer<typeof statusChangeSchema>;
  */
 export const isLocalMember = (member: Pick<MemberView, "upstreamId">) => member.upstreamId === null;
 
-/** 顔の登録。replace のときは、その人の顔をすべて入れ替える */
+/** 顔の登録。replace のときは、その人のこの端末で登録した顔をすべて入れ替える(上流から届いた顔は残す) */
 export const faceRegisterSchema = z.object({
   vectors: z.array(faceVectorSchema).min(1).max(20),
   replace: z.boolean().default(true),

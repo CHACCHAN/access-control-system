@@ -42,6 +42,7 @@ export type FieldNode =
       kind: "object";
       title: string;
       description?: string;
+      ui?: GlobalMeta["ui"];
       children: { name: string; node: FieldNode }[];
     }
   | { kind: "unsupported"; title: string; description?: string };
@@ -96,6 +97,7 @@ function toNode(schema: JsonSchema, fallbackTitle: string): FieldNode {
         kind: "object",
         title,
         description,
+        ui: schema.ui,
         children: Object.entries(properties).map(([name, child]) => ({
           name,
           node: toNode(child, name),
@@ -134,4 +136,9 @@ export const formSections: FormSection[] = Object.entries(settingsSections).map(
       return { key, node: toNode(json, field) };
     }),
   }),
+);
+
+/** キー → 項目(並べ方 layout.ts から引く) */
+export const formFields: ReadonlyMap<SettingKey, FormField> = new Map(
+  formSections.flatMap((section) => section.fields.map((field) => [field.key, field] as const)),
 );

@@ -37,23 +37,24 @@ enum AttendanceStatus {
   left
 }
 
-/// キオスクに出すメンバー。上流とつながる前は、キオスクで追加した人だけを持つ。
-/// 上流とつながったら upstreamId でひも付ける(docs/architecture.md 6.1)。
+/// キオスクに出すメンバー。上流 API から取り込んだ人と、キオスクで追加した人の両方を持つ。
+/// 上流の人は upstreamId でひも付ける(docs/server/upstream.md)。
 model Member {
-  id          String            @id @default(uuid()) @db.Uuid
+  id           String            @id @default(uuid()) @db.Uuid
   /// 上流のメンバー ID。キオスクで追加した人は、ひも付けるまで NULL
-  upstreamId  String?           @unique
-  name        String
-  status      AttendanceStatus
+  upstreamId   String?           @unique
+  name         String
+  status       AttendanceStatus
   /// 今の状態になった時刻
-  statusSince DateTime          @default(now())
-  iconUrl     String?
+  statusSince  DateTime          @default(now())
+  iconUrl      String?
   /// 上流から受け取った JSON そのもの
-  raw         Json?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  faces       FaceDescriptor[]
-  attendance  AttendanceEvent[]
+  raw          Json?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  faces        FaceDescriptor[]
+  attendance   AttendanceEvent[]
+  upstreamJobs UpstreamJob[]
 
   @@map("members")
 }
@@ -79,10 +80,32 @@ model AttendanceEvent {
   member   Member            @relation(fields: [memberId], references: [id], onDelete: Cascade)
   from     AttendanceStatus?
   to       AttendanceStatus
-  /// tap / gesture / upstream
+  /// tap / gesture / board / upstream(上流の取り込みと通知)
   trigger  String
   at       DateTime          @default(now())
 
   @@index([memberId, at])
   @@map("attendance_events")
+}
+
+/// 上流 API へ送る仕事(送信キュー)。状態の変更や顔の登録と同じトランザクションで積み、
+/// upstream モジュールが古い順に送る。送れたものは消す(状態の履歴は attendance_events にある)
+model UpstreamJob {
+  id            Int      @id @default(autoincrement())
+  /// attendance: 在室状態 / face: 顔ベクトル
+  kind          String
+  memberId      String   @db.Uuid
+  member        Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  /// attendance は { status }。face は空(送るときに、その人のキオスクで登録した顔から作る)
+  payload       Json
+  /// pending: 送るのを待っている / failed: 上流に断られたので、送り直すまで送らない
+  state         String   @default("pending")
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastError     String?
+  createdAt     DateTime @default(now())
+
+  @@index([state, id])
+  @@index([memberId, kind, state])
+  @@map("upstream_jobs")
 }

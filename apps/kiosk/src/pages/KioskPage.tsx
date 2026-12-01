@@ -6,6 +6,8 @@ import { ParticleField } from "../features/atmosphere/ParticleField";
 import { PhotoBackdrop } from "../features/backdrop/PhotoBackdrop";
 import { useCamera } from "../features/camera/useCamera";
 import { ConfirmScene } from "../features/confirm/ConfirmScene";
+import { ScreenDimmer } from "../features/display/ScreenDimmer";
+import { useScreenIdle } from "../features/display/useScreenIdle";
 import { useGesture } from "../features/gesture/useGesture";
 import { MemberBoard } from "../features/members/MemberBoard";
 import { MemberSheet } from "../features/members/MemberSheet";
@@ -109,6 +111,10 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
     if (!sheetEnabled) setSheetId(null);
   }, [sheetEnabled]);
 
+  // 人がいないときに暗くする・消す。本人確認やメンバーの操作の画面を出している間は人がいるとみなす
+  const screen = useScreenIdle(settings.display, confirming !== null || sheetId !== null);
+  const screenOff = screen.state === "off";
+
   // 手の形は、本人確認の最中で、手のモデルを読み込めているときだけ判定する
   const handsOn =
     confirming !== null &&
@@ -123,6 +129,8 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
     active: camera === "live" && sheetId === null,
     confirming,
     hands: handsOn,
+    idle: screenOff,
+    onSeen: screen.wake,
     onRecognized: (member) => {
       sound.play("recognized");
       setConfirming(member);
@@ -203,6 +211,7 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
         opacity={appearance.photoOpacity}
         intervalSeconds={appearance.photoIntervalSeconds}
         initialIndex={Number(params.get("photo") ?? 0) || 0}
+        paused={screenOff}
       />
       {appearance.particlesEnabled && (
         <ParticleField
@@ -210,6 +219,7 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
           speed={appearance.particleSpeed}
           color={palette.paper}
           motion={motion}
+          paused={screenOff}
         />
       )}
 
@@ -239,7 +249,7 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
             recognition={recognition}
             palette={palette}
             motion={motion}
-            paused={current !== null || sheetMember !== null}
+            paused={current !== null || sheetMember !== null || screenOff}
           />
           <div className="flex min-h-0 flex-col gap-10">
             <div className="flex items-end justify-between motion-safe:animate-fade">
@@ -297,6 +307,8 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
           onDone={() => setNotice(null)}
         />
       )}
+
+      <ScreenDimmer state={screen.state} dimOpacity={settings.display.dimOpacity} />
     </div>
   );
 }

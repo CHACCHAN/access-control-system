@@ -86,7 +86,14 @@ function formatRange(schema: JsonSchema): string {
   if (schema.type === "object") {
     const children = Object.values(schema.properties ?? {});
     const ranges = [...new Set(children.map(formatRange))].filter(Boolean);
-    return ranges.length === 1 ? `それぞれ ${ranges[0]}` : "";
+    const extra = schema.ui === "cameraResolution" ? ["いまのカメラが出せる最大まで"] : [];
+    if (ranges.length === 1) return [`それぞれ ${ranges[0]}`, ...extra].join("、");
+    // 子ごとに範囲が違うときは、子の名前を付けて並べる
+    const perChild = Object.entries(schema.properties ?? {})
+      .map(([key, child]) => [child.title ?? key, formatRange(child)])
+      .filter(([, range]) => range)
+      .map(([title, range]) => `${title}: ${range}`);
+    return [...perChild, ...extra].join("<br>");
   }
   return "";
 }

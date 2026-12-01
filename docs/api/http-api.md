@@ -12,7 +12,7 @@
 - 秘密の値の設定(今は `upstream.apiToken`)は、キオスクへ送る値では伏せる(→ [設定](#設定apisettings))。
 - サーバーは画像を受け取らない。顔はブラウザで 512 次元のベクトルにしてから送る(→ [顔の登録](../face-auth/face-registration.md))。
 
-上流 API(メンバーと在室状態の正本を持つ外部サーバー)との通信は、まだ実装していない。この文書はキオスクとサーバーの間の API だけを扱う。
+この文書はキオスクとサーバーの間の API だけを扱う。上流 API(メンバーと在室状態の正本を持つ外部サーバー)とはサーバーだけがやり取りし、その仕様は [上流 API との連携](../server/upstream.md) にある。
 
 ## 通信経路
 
@@ -87,10 +87,14 @@ zod のメッセージは日本語にしてある(`packages/contracts/src/index.
 | POST     | `/api/members`              | JSON `memberCreateSchema`                         | 201 `MemberView`           | 400                           | 同上                           |
 | PATCH    | `/api/members/:id`          | パス `id`(UUID)、JSON `memberUpdateSchema`        | 200 `MemberView`           | 400, 404, 409                 | 同上                           |
 | DELETE   | `/api/members/:id`          | パス `id`(UUID)                                   | 204(本文なし)              | 400, 404, 409                 | 同上                           |
+| POST     | `/api/members/:id/merge`    | パス `id`(UUID)、JSON `memberMergeSchema`         | 200 `MemberView`           | 400, 404, 409                 | 同上                           |
 | GET      | `/api/faces`                | なし                                              | 200 `FaceGallery`          | —                             | `modules/face/routes.ts`       |
 | PUT      | `/api/faces/:memberId`      | パス `memberId`(UUID)、JSON `faceRegisterSchema`  | 200 `{ count }`            | 400, 404                      | 同上                           |
 | DELETE   | `/api/faces/:memberId`      | パス `memberId`(UUID)                             | 200 `{ count }`            | 400, 404                      | 同上                           |
 | POST     | `/api/attendance/:memberId` | パス `memberId`(UUID)、JSON `statusChangeSchema`  | 200 `{ status, since }`    | 400, 404                      | `modules/attendance/routes.ts` |
+| GET      | `/api/upstream`             | なし                                              | 200 `UpstreamStatus`       | —                             | `modules/upstream/routes.ts`   |
+| POST     | `/api/upstream/sync`        | なし                                              | 200 `UpstreamStatus`       | —                             | 同上                           |
+| POST     | `/api/upstream/retry`       | なし                                              | 200 `UpstreamStatus`       | —                             | 同上                           |
 | GET      | `/api/vision/models`        | なし                                              | 200 `VisionModelsStatus`   | —                             | `modules/vision/routes.ts`     |
 | GET      | `/api/vision/hand-models`   | なし                                              | 200 `VisionModelsStatus`   | —                             | 同上                           |
 | GET      | `/api/vision/models/:name`  | パス `name`(ファイル名)、ヘッダー `If-None-Match` | 200 バイナリ / 304         | 404                           | 同上                           |
@@ -108,7 +112,7 @@ zod のメッセージは日本語にしてある(`packages/contracts/src/index.
 
 ### このソフトウェアについて(`/api/about`)
 
-`GET /api/about` は、設定の「システム」に出す情報を返す(型 `AboutResponse`)。サーバーの起動時に 1 度だけ作る(`apps/server/src/index.ts`)。
+`GET /api/about` は、設定の「キオスク本体」のページに出す情報を返す(型 `AboutResponse`)。サーバーの起動時に 1 度だけ作る(`apps/server/src/index.ts`)。
 
 | 項目          | 中身                                                                                |
 | ------------- | ----------------------------------------------------------------------------------- |
@@ -220,8 +224,8 @@ interface MemberView {
   name: string;
   status: "present" | "away" | "left";
   since: string; // 今の状態になった時刻
-  iconUrl: string | null; // 今は常に null(上流とつながったら使う)
-  upstreamId: string | null; // 今は常に null(上流とつながったら使う)
+  iconUrl: string | null; // 写真の URL(上流から取り込んだ人で、上流が持っていれば)
+  upstreamId: string | null; // 上流 API での ID。この端末だけのメンバーは null
   faceCount: number; // 登録済みの顔ベクトルの数
 }
 ```
@@ -231,8 +235,9 @@ interface MemberView {
 - **`PATCH /api/members/:id`**: 名前を変える。body は `memberUpdateSchema`(`{ "name": "..." }`、条件は追加と同じ)。いなければ 404 `{"error": "その人は見つかりません"}`。
 - **`DELETE /api/members/:id`**: 人を消す。登録した顔ベクトルと在室状態の履歴も一緒に消える(DB の `ON DELETE CASCADE`)。204 で本文なし。いなければ 404。
 - 名前の変更と削除は、この端末だけのメンバー(`upstreamId` が `null`。`isLocalMember`)にしか許さない。上流 API のメンバーなら 409 `{"error": "上流 API のメンバーは、上流で変えてください"}` を返す。上流が正本なので、キオスクで変えても次の同期で戻ってしまうため(`UpstreamMemberError`、`apps/server/src/modules/members/types.ts`)。
+- **`POST /api/members/:id/merge`**: この端末だけのメンバー `:id` を、上流 API のメンバーにまとめる。body は `memberMergeSchema`(`{ "into": "<まとめる先の id>" }`)。顔ベクトルと在室状態の履歴をまとめる先に移し、`:id` を消す。200 でまとめる先の `MemberView` を返す。どちらかがいなければ 404。同じ人どうし、`:id` が上流のメンバー、まとめる先がこの端末だけのメンバー、のときは 409 `{"error": "..."}`(`MergeError`)。
 
-追加・名前の変更・削除のあとは、WebSocket の `members.changed` で一覧全体を配る。顔のあった人を消したときは `faces.changed` も配る。
+追加・名前の変更・削除・まとめのあとは、WebSocket の `members.changed` で一覧全体を配る。顔のあった人を消したとき・まとめたときは `faces.changed` も配る。上流からの取り込みと通知で変わったときも同じイベントを配る。
 
 ### 顔ベクトル(`/api/faces`)
 
@@ -253,10 +258,11 @@ interface FaceGallery {
 | 項目      | 内容                                                                                                                                                               |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `vectors` | 1〜20 個のベクトル。各ベクトルは有限の数値がちょうど 512 個(`faceVectorSchema`、`FACE_VECTOR_LENGTH`)で、長さ(ノルム)が `MIN_FACE_VECTOR_NORM`(1e-6)より大きいもの |
-| `replace` | `true`(既定)ならその人の顔をすべて入れ替える。`false` なら追加する                                                                                                 |
+| `replace` | `true`(既定)ならその人のキオスクで登録した顔をすべて入れ替える(上流から届いた顔は残す)。`false` なら追加する                                                       |
 
 - サーバーは各ベクトルを長さ 1 にそろえてから保存する(`apps/server/src/modules/face/service.ts` の `normalize`)。成功すると 200 で `{ "count": <その人の顔の数> }` を返し、`faces.changed` と `members.changed`(`faceCount` が変わるため)を配る。
 - その人がいなければ 404 `{"error": "その人は見つかりません"}`。
+- 上流とひも付いた人なら、上流へ顔を送るジョブを送信キューに積む(設定 `upstream.sendFaces` がオンで `upstream.faceEndpoint` が空でないとき。→ [上流 API との連携](../server/upstream.md))。応答は上流に送れたかどうかを待たない。
 - **`DELETE /api/faces/:memberId`**: その人の、キオスクで登録した顔ベクトル(`source` が `local`)を消す。上流から届いた顔は残す。200 で `{ "count": <消した数> }` を返す。1 つでも消したら `faces.changed` と `members.changed` を配る。その人がいなければ 404。
 - すべて 0(長さが 0)のベクトルは向きが決まらず長さ 1 にそろえられないので、スキーマの段階で 400 にする(メッセージ `すべて 0 の顔ベクトルは登録できません`)。1 つでもあれば何も保存しない。
 
@@ -276,7 +282,39 @@ interface FaceGallery {
 - 状態が変わったときは、メンバーの状態と `statusSince` を更新し、`AttendanceEvent` に履歴を 1 行残し(同じトランザクション)、`members.changed` を配る。
 - 今と同じ状態を送ったときは何もしない(履歴もイベントもなし)。どちらの場合も 200 で `{ "status": "...", "since": "<今の状態になった時刻>" }` を返す。
 - その人がいなければ 404 `{"error": "その人は見つかりません"}`。
-- 上流 API への送信(送信キュー)は未実装(→ [設計方針](../overview/design-plan.md))。
+- 上流とひも付いた人の状態が変わったら、上流へ送るジョブを同じトランザクションで送信キューに積む(設定 `upstream.attendanceEndpoint` が空でないとき)。応答は上流に送れたかどうかを待たない(→ [上流 API との連携](../server/upstream.md))。
+
+### 上流 API とのつながり(`/api/upstream`)
+
+上流 API との取り込み・通知・送信キューの様子と、手で行う操作。仕組みは [上流 API との連携](../server/upstream.md) にある。
+
+- **`GET /api/upstream`**: 今の様子(`UpstreamStatus`)。
+- **`POST /api/upstream/sync`**: メンバーを今すぐ取り込む。取り込みが終わってから、そのあとの様子を返す(取り込み中に呼ぶと、今の回が終わったあとにもう 1 回取り込む)。つなぐ設定がオフか一覧の URL が空なら、何もせずに今の様子を返す。
+- **`POST /api/upstream/retry`**: 上流に断られて止めている送信(`state = "failed"`)を、すべて送るのを待つ状態に戻して送り直す。送ったあとの様子を返す。
+
+```ts
+interface UpstreamStatus {
+  active: boolean; // つなぐ設定がオンで、メンバー一覧の URL が入っている
+  sync: {
+    state: "off" | "idle" | "syncing" | "error";
+    lastSuccessAt: string | null; // 最後に取り込めた時刻
+    lastAttemptAt: string | null;
+    error: string | null; // 最後の取り込みが失敗した理由
+    result: UpstreamSyncResult | null; // 最後に取り込めたときの人数(received・created・updated・linked・merged・removed・skipped)と notes
+  };
+  socket: {
+    state: "off" | "connecting" | "connected" | "disconnected";
+    error: string | null;
+    lastEventAt: string | null; // 最後に通知を受け取った時刻
+  };
+  queue: {
+    pending: number; // 送るのを待っている件数
+    failed: number; // 上流に断られて止めている件数
+    lastError: string | null;
+    lastSentAt: string | null;
+  };
+}
+```
 
 ### 顔と手のモデル(`/api/vision`)
 
@@ -349,14 +387,15 @@ VOICEVOX Engine への中継。仕組みは [効果音と読み上げ](../audio/
 
 ### イベントの一覧
 
-| `type`              | 中身                                                                                               | 送るとき                                                                              |
-| ------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `settings.changed`  | `keys: SettingKey[]`(変わったキー)、`snapshot: SettingsSnapshot`(変更後の全設定。秘密の値は伏せる) | `PATCH /api/settings` で 1 つ以上の項目が変わったとき                                 |
-| `monitor.sample`    | `sample: MonitorSample`                                                                            | monitor が状態を取るたび(設定 `monitor.intervalSeconds`「取得の間隔」、既定 3 秒ごと) |
-| `members.changed`   | `members: MemberView[]`(一覧全体)                                                                  | 人の追加・名前の変更・削除、顔の登録、在室状態の変更                                  |
-| `faces.changed`     | なし                                                                                               | 顔の登録、顔のあった人の削除。キオスクは `GET /api/faces` で取り直す                  |
-| `vision.models`     | `status: VisionModelsStatus`                                                                       | 顔のモデルの状態が変わるたび(取得中は約 0.5 秒ごとに進み具合)                         |
-| `vision.handModels` | `status: VisionModelsStatus`                                                                       | 手のモデルの状態が変わるたび                                                          |
+| `type`              | 中身                                                                                               | 送るとき                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `settings.changed`  | `keys: SettingKey[]`(変わったキー)、`snapshot: SettingsSnapshot`(変更後の全設定。秘密の値は伏せる) | `PATCH /api/settings` で 1 つ以上の項目が変わったとき                                        |
+| `monitor.sample`    | `sample: MonitorSample`                                                                            | monitor が状態を取るたび(設定 `monitor.intervalSeconds`「取得の間隔」、既定 3 秒ごと)        |
+| `members.changed`   | `members: MemberView[]`(一覧全体)                                                                  | 人の追加・名前の変更・削除・まとめ、顔の登録、在室状態の変更、上流からの取り込みと通知       |
+| `faces.changed`     | なし                                                                                               | 顔の登録、顔のあった人の削除・まとめ、上流の顔の変更。キオスクは `GET /api/faces` で取り直す |
+| `upstream.status`   | `status: UpstreamStatus`                                                                           | 上流 API との取り込み・接続・送信キューの様子が変わるたび                                    |
+| `vision.models`     | `status: VisionModelsStatus`                                                                       | 顔のモデルの状態が変わるたび(取得中は約 0.5 秒ごとに進み具合)                                |
+| `vision.handModels` | `status: VisionModelsStatus`                                                                       | 手のモデルの状態が変わるたび                                                                 |
 
 ```ts
 type ServerEvent =
@@ -364,7 +403,8 @@ type ServerEvent =
   | { type: "monitor.sample"; sample: MonitorSample }
   | { type: "members.changed"; members: MemberView[] }
   | { type: "faces.changed" }
-  | { type: "vision.models" | "vision.handModels"; status: VisionModelsStatus };
+  | { type: "vision.models" | "vision.handModels"; status: VisionModelsStatus }
+  | { type: "upstream.status"; status: UpstreamStatus };
 ```
 
 サーバーの中では、各モジュールがプロセス内のイベントバスに出したイベントを realtime モジュールが受け、`ServerEvent` に直して配る(→ [サーバーのモジュール](../server/modules.md))。イベントバスの `monitor.sampled` は WebSocket では `monitor.sample` という名前になる。
@@ -436,8 +476,11 @@ if (res.ok) {
 | `DELETE /api/members/:id`                               | 同上、`apps/kiosk/src/features/members/MemberSheet.tsx`     | 顔の登録の画面、またはメンバーの操作の画面で人を消したとき                 |
 | `PATCH /api/members/:id`                                | `apps/kiosk/src/features/members/MemberSheet.tsx`           | メンバーの操作の画面で名前を変えたとき                                     |
 | `DELETE /api/faces/:memberId`                           | 同上                                                        | メンバーの操作の画面で顔のデータを消したとき                               |
+| `POST /api/members/:id/merge`                           | 同上                                                        | メンバーの操作の画面で上流のメンバーにまとめたとき                         |
 | `POST /api/attendance/:memberId`                        | `apps/kiosk/src/pages/KioskPage.tsx`                        | 本人確認の画面かメンバーの操作の画面で状態を選んだとき(ボタンまたは手の形) |
-| `GET /api/about`                                        | `apps/kiosk/src/features/settings/AboutPanel.tsx`           | 設定の「システム」を開いたとき                                             |
+| `GET /api/about`                                        | `apps/kiosk/src/features/settings/AboutPanel.tsx`           | 設定の「キオスク本体」を開いたとき                                         |
+| `GET /api/upstream`                                     | `apps/kiosk/src/features/upstream/useUpstreamStatus.ts`     | 待ち受けと設定の「上流 API」を開いたときと、WebSocket がつながるたび       |
+| `POST /api/upstream/sync`、`POST /api/upstream/retry`   | `apps/kiosk/src/features/upstream/UpstreamPanel.tsx`        | 設定の「上流 API」で「今すぐ取り込む」「止めた送信を送り直す」を押したとき |
 | `GET /api/vision/models`、`GET /api/vision/hand-models` | `apps/kiosk/src/features/vision/VisionProvider.tsx`         | WebSocket がつながるたび                                                   |
 | `GET /api/vision/models/:name`                          | `apps/kiosk/src/features/vision/face.worker.ts`             | 推論の Worker を起動するとき                                               |
 | `GET /api/tts/speakers`                                 | `apps/kiosk/src/features/settings/fields/SpeakerSelect.tsx` | 設定画面に「声」の欄を出したとき                                           |
@@ -466,6 +509,7 @@ stateDiagram-v2
 
 - [サーバーのモジュール](../server/modules.md): 各ルートの裏側の処理とイベントバス
 - [データベース](../server/database.md): 保存の仕方とテーブル
+- [上流 API との連携](../server/upstream.md): 上流とのやり取り(サーバーだけが行う)
 - [設定](../settings/settings.md): 設定の仕組みと全項目の一覧
 - [効果音と読み上げ](../audio/sound-and-speech.md): `/api/tts` の使われ方
 - [ブラウザ内推論](../vision/inference.md): モデルの取得と Worker

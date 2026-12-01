@@ -7,13 +7,21 @@ interface Props {
   intervalSeconds: number;
   /** 最初に出す写真の番号(デザイン確認用) */
   initialIndex?: number;
+  /** true の間は切り替えも寄る動きも止める(画面を消している間など) */
+  paused?: boolean;
 }
 
 /**
  * 設定に入れた写真を、青焼きにして背景に敷く。間隔ごとに切り替え、表示中はゆっくり寄っていく。
  * 写真が 1 枚もなければ何も出さない。
  */
-export function PhotoBackdrop({ source, opacity, intervalSeconds, initialIndex = 0 }: Props) {
+export function PhotoBackdrop({
+  source,
+  opacity,
+  intervalSeconds,
+  initialIndex = 0,
+  paused = false,
+}: Props) {
   const photos = useMemo(
     () =>
       source
@@ -25,10 +33,10 @@ export function PhotoBackdrop({ source, opacity, intervalSeconds, initialIndex =
   const [index, setIndex] = useState(initialIndex);
 
   useEffect(() => {
-    if (photos.length < 2) return;
+    if (photos.length < 2 || paused) return;
     const id = setInterval(() => setIndex((i) => (i + 1) % photos.length), intervalSeconds * 1000);
     return () => clearInterval(id);
-  }, [photos.length, intervalSeconds]);
+  }, [photos.length, intervalSeconds, paused]);
 
   const current = photos[index % Math.max(1, photos.length)];
   if (!current) return null;
@@ -44,6 +52,7 @@ export function PhotoBackdrop({ source, opacity, intervalSeconds, initialIndex =
     filter: "url(#cyano-backdrop)",
     // 切り替わるときに浮かび上がり、表示中はゆっくり寄る
     animation: `fade 2.4s ease-out both, drift ${intervalSeconds}s linear both`,
+    animationPlayState: paused ? "paused" : "running",
   };
 
   return (

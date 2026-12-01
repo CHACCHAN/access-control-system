@@ -2,7 +2,7 @@ import { isLocalMember, type MemberView } from "@acs/contracts";
 import type { EventBus } from "../../lib/event-bus";
 import type { SettingsService } from "../settings";
 import type { MemberRecord, MembersRepository } from "./repository";
-import { type MembersService, UpstreamMemberError } from "./types";
+import { type MembersService, MergeError, UpstreamMemberError } from "./types";
 
 export const toMemberView = (record: MemberRecord): MemberView => ({
   id: record.id,
@@ -45,6 +45,23 @@ export function createMembersService(deps: {
       if (!record) return null;
       await changed();
       return toMemberView(record);
+    },
+
+    async merge(fromId, intoId) {
+      if (fromId === intoId) throw new MergeError("同じメンバーにはまとめられません");
+      const result = await repository.merge(fromId, intoId);
+      if (!result.ok) {
+        if (result.reason === "missing") return null;
+        throw new MergeError(
+          result.reason === "notLocal"
+            ? "上流 API のメンバーは、ほかのメンバーにまとめられません"
+            : "まとめる先は、上流 API のメンバーにしてください",
+        );
+      }
+      await changed();
+      if (result.faces > 0) await bus.emit("faces.changed", {});
+      const into = await repository.find(intoId);
+      return into ? toMemberView(into) : null;
     },
 
     async remove(id) {

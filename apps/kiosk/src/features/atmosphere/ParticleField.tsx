@@ -103,13 +103,17 @@ interface Props {
   color: Rgb;
   /** false なら 1 枚だけ描いて止める */
   motion: boolean;
+  /** true の間は描くのを止める(画面を消している間など)。false に戻すと続きから動く */
+  paused?: boolean;
 }
 
-export function ParticleField({ count, speed, color, motion }: Props) {
+export function ParticleField({ count, speed, color, motion, paused = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // 描画ループからは最新の値だけを読む(値が変わってもループを作り直さない)
-  const live = useRef({ count, speed, color });
-  live.current = { count, speed, color };
+  const live = useRef({ count, speed, color, paused });
+  live.current = { count, speed, color, paused };
+  /** 止めていた描画を再開する。描画ループを作るたびに入れ替わる */
+  const resume = useRef<(() => void) | null>(null);
   /** WebGL のコンテキストが戻るたびに増やし、資源を作り直す */
   const [restored, setRestored] = useState(0);
 
@@ -152,7 +156,11 @@ export function ParticleField({ count, speed, color, motion }: Props) {
     let focus = { x: 0, y: 0, r: 0 };
 
     const draw = (now: number) => {
-      if (lost) return;
+      // 止めている間は次のコマを予約しない(resume で再開する)
+      if (lost || live.current.paused) {
+        frame = 0;
+        return;
+      }
       const { count, speed, color } = live.current;
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
@@ -195,12 +203,16 @@ export function ParticleField({ count, speed, color, motion }: Props) {
       gl.uniform3f(u.uColor, color[0], color[1], color[2]);
       gl.drawArrays(gl.POINTS, 0, count);
 
-      if (motion) frame = requestAnimationFrame(draw);
+      frame = motion ? requestAnimationFrame(draw) : 0;
+    };
+    resume.current = () => {
+      if (!frame && !lost) frame = requestAnimationFrame(draw);
     };
     frame = requestAnimationFrame(draw);
 
     return () => {
       unlisten();
+      resume.current = null;
       cancelAnimationFrame(frame);
       // 失ったコンテキストの資源はもう無効なので消さない
       if (lost || gl.isContextLost()) return;
@@ -208,6 +220,10 @@ export function ParticleField({ count, speed, color, motion }: Props) {
       gl.deleteVertexArray(vao);
     };
   }, [motion, restored]);
+
+  useEffect(() => {
+    if (!paused) resume.current?.();
+  }, [paused]);
 
   return <canvas ref={canvasRef} className="pointer-events-none fixed inset-0 z-40 size-full" />;
 }

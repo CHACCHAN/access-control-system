@@ -9,10 +9,12 @@ z.config(z.locales.ja());
 
 export * from "./attendance";
 export * from "./events";
+export * from "./json-template";
 export * from "./members";
 export * from "./monitor";
 export * from "./settings";
 export * from "./tts";
+export * from "./upstream";
 export * from "./vision";
 
 export const healthResponseSchema = z.object({

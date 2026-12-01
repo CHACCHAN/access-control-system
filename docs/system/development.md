@@ -256,7 +256,7 @@ Prisma 7 を使う。スキーマは `apps/server/prisma/schema.prisma`、マイ
 
 ### ハードコードしない(設定を足す手順)
 
-運用で変えうる値(時間、閾値、文言、色、URL など)はコードに直接書かず、すべて設定項目にする。設定は `packages/contracts/src/settings/sections.ts` の zod スキーマが正で、**ここに項目を 1 つ足せば、設定画面・保存・検証・変更の通知に自動で反映される**。
+運用で変えうる値(時間、閾値、文言、色、URL など)はコードに直接書かず、すべて設定項目にする。設定は `packages/contracts/src/settings/sections.ts` の zod スキーマが正で、**ここに項目を 1 つ足し、設定画面での置き場所を `layout.ts` に 1 行足せば、設定画面・保存・検証・変更の通知に反映される**。
 
 1. `sections.ts` の適切な節(`defineSection`)に項目を足す。必ず `.default()` で初期値を付け、`.meta()` に設定画面の名前(`title`)を書く。必要なら説明(`description`)、単位(`unit`)、刻み(`step`)、入力部品(`ui`)、選択肢の表示名(`enumLabels`)も書く。範囲は `min()`・`max()` などで付ける。
 
@@ -278,14 +278,15 @@ Prisma 7 を使う。スキーマは `apps/server/prisma/schema.prisma`、マイ
 
    - 画面に出す文は `text(title, description, 初期値)`(200 文字まで。複数行にするなら 4 つめに `"textarea"`)、色は `colorField()`、状態ごとの値は `statusText()` を使う。
    - 入れ子の object には `.prefault({})` を付ける(保存値の足りない部分を初期値で補うため)。
-   - 項目は書いた順に設定画面に並ぶ。新しい節を足すときは `settingsSections` に `defineSection` を足せば、左の一覧のその位置に出る。
+   - 設定画面のどのページのどの小見出しの下に出すかは、次の手順の `layout.ts` で決める(節の書き順とは関係ない)。
 
-2. 設定画面のコードは書かなくてよい。型から入力部品が選ばれる(→ [画面仕様](../ui/screens.md) の「スキーマから入力部品を選ぶ仕組み」)。サーバーの検証・保存・変更履歴・`settings.changed` の配信も同じスキーマで動く。`SettingKey` 型(`"display.wakeFaceRatio"` など)にも自動で加わる。
-3. 値を読む。
+2. `apps/kiosk/src/features/settings/layout.ts` で、項目を置くページのまとまり(`LayoutGroup`)の `keys` に足す。めったに変えない細かい項目(しきい値やミリ秒の間隔など)なら `advanced` に足すと「詳しい設定」にたたまれる。新しい節を足したときは、ページ(`LayoutPage`。節の名前と説明をそのまま使うなら `fromSection`)も足す。置き忘れると `layout.test.ts` が落ちる(→ [画面仕様](../ui/screens.md) の「ページの並べ方」)。
+3. 設定画面の入力部品のコードは書かなくてよい。型から入力部品が選ばれる(→ [画面仕様](../ui/screens.md) の「スキーマから入力部品を選ぶ仕組み」)。サーバーの検証・保存・変更履歴・`settings.changed` の配信も同じスキーマで動く。`SettingKey` 型(`"display.wakeFaceRatio"` など)にも自動で加わる。
+4. 値を読む。
    - キオスク: `useSettings()`(読み込み前は `null`)で `settings.display.wakeFaceRatio` のように読む。保存されると `settings.changed` で新しい値に替わり、再描画される。
    - サーバー: 使うたびに `settings.current().display.wakeFaceRatio` を読む(覚えておかないので、保存した値が次から効く)。変わった瞬間に何かをしたいときは、`bus.on("settings.changed", ({ keys }) => …)` で受ける(例: `monitor` は `upstream.*` が変わったら上流 API をすぐ確かめ直す)。
-4. `bun run docs:settings` で [設定仕様](../settings/settings.md) の一覧を作り直し、`bun run test` を走らせる。
-5. コードの中に初期値を二重に持たない(`?? 0.15` のような書き方をしない)。設定を読み込む前に値が要るときは、`@acs/contracts` の `DEFAULT_SETTINGS` を使う。
+5. `bun run docs:settings` で [設定仕様](../settings/settings.md) の一覧を作り直し、`bun run test` を走らせる。
+6. コードの中に初期値を二重に持たない(`?? 0.15` のような書き方をしない)。設定を読み込む前に値が要るときは、`@acs/contracts` の `DEFAULT_SETTINGS` を使う。
 
 - 新しい種類の入力部品が要るときは、`packages/contracts/src/settings/meta.ts` の `ui` の型に名前を足し、`apps/kiosk/src/features/settings/fields/FieldInput.tsx` で出し分ける。
 - 項目の名前を変えたり消したりすると、DB に残った古いキーの値は起動時に捨てられ(ログに `[settings] 今のスキーマに合わない保存値を無視しました`)、初期値に戻る。値を引き継ぎたいときは、DB の行をマイグレーションで移す。

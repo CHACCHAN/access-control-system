@@ -1,5 +1,6 @@
 import { type FaceGallery, MIN_FACE_VECTOR_NORM } from "@acs/contracts";
 import type { EventBus } from "../../lib/event-bus";
+import type { SettingsService } from "../settings";
 import type { FaceRepository } from "./repository";
 import type { FaceService } from "./types";
 
@@ -12,6 +13,7 @@ export function normalize(vector: number[]): number[] {
 
 export function createFaceService(deps: {
   repository: FaceRepository;
+  settings: SettingsService;
   bus: EventBus;
 }): FaceService {
   const { repository, bus } = deps;
@@ -33,15 +35,17 @@ export function createFaceService(deps: {
 
     async register(memberId, input) {
       const vectors = input.vectors.map(normalize);
-      const count = await repository.save(memberId, vectors, {
+      const upstream = deps.settings.current().upstream;
+      const saved = await repository.save(memberId, vectors, {
         replace: input.replace,
         source: "local",
+        outbox: upstream.enabled && upstream.sendFaces && upstream.faceEndpoint.trim() !== "",
       });
-      if (count === null) return null;
-      // 上流とつながったら、ここで送信キューに積む(docs/overview/design-plan.md の上流 API とのミラーと送信キュー)
+      if (saved === null) return null;
       await bus.emit("faces.changed", {});
       await bus.emit("members.changed", {});
-      return { count };
+      if (saved.queued) await bus.emit("upstream.enqueued", {});
+      return { count: saved.count };
     },
 
     async removeLocal(memberId) {

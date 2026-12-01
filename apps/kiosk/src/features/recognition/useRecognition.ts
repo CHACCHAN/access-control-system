@@ -2,6 +2,7 @@ import type { Settings } from "@acs/contracts";
 import { pickMatch } from "@acs/vision";
 import type { HandResult } from "@acs/vision/engine";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isSomeoneThere } from "../display/idle";
 import { useMembers } from "../members/MembersProvider";
 import type { Member } from "../members/types";
 import type { AnalyzeResult, PrimaryFace } from "../vision/protocol";
@@ -47,6 +48,13 @@ interface Options {
   confirming: Member | null;
   /** 手の形も判定する(本人確認の最中でジェスチャーが使えるとき) */
   hands: boolean;
+  /**
+   * 画面を消している(疑似消灯)。この間は設定 display.offIntervalMs の間隔で顔があるかだけを調べ、
+   * 顔ベクトルも手も求めない(人が来たら onSeen で知らせ、画面を点けてもらう)
+   */
+  idle?: boolean;
+  /** 人がいるとみなせる顔(設定 display.wakeFaceRatio 以上)か手が映った。解析のたびに呼ぶ */
+  onSeen?: () => void;
   /** 同じ人と続けて一致した。本人確認の最中なら、別の人に替わったときだけ呼ぶ */
   onRecognized: (member: Member) => void;
   /** 本人確認の最中に、顔が映らないまま設定の時間がたった(その人が立ち去った) */
@@ -70,8 +78,10 @@ export function useRecognition({
   active,
   confirming,
   hands,
+  idle = false,
   onRecognized,
   onLeft,
+  onSeen,
 }: Options) {
   const { members, gallery } = useMembers();
   const [view, setView] = useState<RecognitionView>({
@@ -125,6 +135,7 @@ export function useRecognition({
         sighting = { kind: "unknown", face };
       }
     }
+    if (isSomeoneThere(face, result.hand !== null, settings.display.wakeFaceRatio)) onSeen?.();
     // 手で顔が隠れていても、手が見えていればその人はまだいる
     const present = face !== null || result.hand !== null;
     if (present) lastSeenAt.current = now;
@@ -156,11 +167,14 @@ export function useRecognition({
 
   useFaceLoop(video, {
     active,
-    intervalMs: hands
-      ? Math.min(recognition.intervalMs, settings.gesture.pollIntervalMs)
-      : recognition.intervalMs,
-    // 登録された顔がなければ、照合しても誰とも一致しないので顔ベクトルは求めない
-    options: { embed: gallery.length > 0, hands },
+    intervalMs: idle
+      ? settings.display.offIntervalMs
+      : hands
+        ? Math.min(recognition.intervalMs, settings.gesture.pollIntervalMs)
+        : recognition.intervalMs,
+    // 登録された顔がなければ、照合しても誰とも一致しないので顔ベクトルは求めない。
+    // 画面を消している間は、人がいるかだけ分かればよいので求めない
+    options: { embed: !idle && gallery.length > 0, hands: hands && !idle },
     onResult,
   });
 

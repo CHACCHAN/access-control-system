@@ -27,24 +27,26 @@ flowchart LR
 
 ## 関係するファイル
 
-| ファイル                                              | 役割                                                                         |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `apps/kiosk/src/features/camera/useCamera.ts`         | `CameraProvider`(カメラを開き、video 要素を共有する。開き直し)と `useCamera` |
-| `apps/kiosk/src/features/camera/CameraNotice.tsx`     | カメラが映らないときにカメラ枠に出す文と、開き直すまでの残りの線             |
-| `apps/kiosk/src/features/scanner/CyanotypeCamera.tsx` | 映像を青焼き風に描く WebGL2 のコンポーネント(WebGL2 がないときは CSS)        |
-| `apps/kiosk/src/shared/gl/program.ts`                 | シェーダーのコンパイル、uniform の取得、canvas の大きさ合わせ                |
-| `apps/kiosk/src/features/vision/FaceOverlay.tsx`      | 解析結果の顔の位置を、表示中の映像の上に重ねる                               |
-| `apps/kiosk/src/features/vision/VisionProvider.tsx`   | 1 コマを `ImageBitmap` にして Worker に渡す(`analyze`)                       |
-| `apps/kiosk/src/features/vision/useFaceLoop.ts`       | 一定の間隔で解析を繰り返すフック                                             |
-| `apps/kiosk/src/shared/theme/Theme.tsx`               | 設定の 3 色を WebGL 用の値にする(`usePalette`)、動きの有無(`useMotion`)      |
+| ファイル                                                            | 役割                                                                         |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `apps/kiosk/src/features/camera/useCamera.ts`                       | `CameraProvider`(カメラを開き、video 要素を共有する。開き直し)と `useCamera` |
+| `apps/kiosk/src/features/camera/CameraNotice.tsx`                   | カメラが映らないときにカメラ枠に出す文と、開き直すまでの残りの線             |
+| `apps/kiosk/src/features/camera/resolution.ts`                      | 映像の大きさの候補と、カメラの最大で選べる範囲を狭める計算(テストあり)       |
+| `apps/kiosk/src/features/settings/fields/CameraResolutionInput.tsx` | 設定画面の「映像の大きさ」の入力部品                                         |
+| `apps/kiosk/src/features/scanner/CyanotypeCamera.tsx`               | 映像を青焼き風に描く WebGL2 のコンポーネント(WebGL2 がないときは CSS)        |
+| `apps/kiosk/src/shared/gl/program.ts`                               | シェーダーのコンパイル、uniform の取得、canvas の大きさ合わせ                |
+| `apps/kiosk/src/features/vision/FaceOverlay.tsx`                    | 解析結果の顔の位置を、表示中の映像の上に重ねる                               |
+| `apps/kiosk/src/features/vision/VisionProvider.tsx`                 | 1 コマを `ImageBitmap` にして Worker に渡す(`analyze`)                       |
+| `apps/kiosk/src/features/vision/useFaceLoop.ts`                     | 一定の間隔で解析を繰り返すフック                                             |
+| `apps/kiosk/src/shared/theme/Theme.tsx`                             | 設定の 3 色を WebGL 用の値にする(`usePalette`)、動きの有無(`useMotion`)      |
 
 ## 映像の取得(`CameraProvider` / `useCamera`)
 
 `CameraProvider` は `apps/kiosk/src/app/App.tsx` でルーティング全体を包んでいる。そのため、待ち受け(`/kiosk`)・顔の登録(`/register`)・設定(`/settings`)のどの画面にいても、アプリを開いている間はカメラを開いたままにする。画面を行き来してもカメラを開き直さないので、映像が途切れず、カメラの起動待ちも起きない。
 
 - video 要素は `document.createElement("video")` で 1 つだけ作り、`muted` / `playsInline` / `autoplay` を付ける。DOM には置かず、画面には直接出さない。表示は `CyanotypeCamera` が、解析は `VisionProvider` がこの要素から読む。
-- 取得の制約は `{ video: { width: camera.width, height: camera.height }, audio: false }`(既定 640 × 480)。`exact` を付けていないので「できればこの大きさ」という要求で、カメラが対応していなければブラウザが近い大きさを選ぶ。実際の大きさは `video.videoWidth` / `videoHeight` で、表示も解析もこちらを使う。
-- 設定を読み込むまではカメラを開かない(`starting` のまま)。`camera.width` か `camera.height` を保存すると、カメラを開き直す(いったん `starting` になる)。
+- 取得の制約は `{ video: { width: camera.resolution.width, height: camera.resolution.height }, audio: false }`(既定 640 × 480)。`exact` を付けていないので「できればこの大きさ」という要求で、カメラが対応していなければブラウザが近い大きさを選ぶ。実際の大きさは `video.videoWidth` / `videoHeight` で、表示も解析もこちらを使う。
+- 設定を読み込むまではカメラを開かない(`starting` のまま)。`camera.resolution` の横か縦を変えて保存すると、カメラを開き直す(いったん `starting` になる)。
 - カメラの機種(`deviceId`)は指定しない。ブラウザの既定のカメラが使われる。
 - 音声は取らない。
 - `CameraProvider` が外れるとき(アプリを閉じるとき)は、開き直しの予約を取り消し、すべてのトラックを止めて `srcObject` を外す。取得の途中で外れた場合も、届いたストリームをすぐに止める。
@@ -57,7 +59,21 @@ flowchart LR
 | `live`        | ストリームを受け取り、`video.play()` が終わった                                                          | 映像を描き、解析を回す                                                              |
 | `unavailable` | `navigator.mediaDevices.getUserMedia` がない、または取得か再生に失敗した。開き直すのを待っている間もこれ | カメラ枠に `kioskText.cameraUnavailable` の文と、次に開き直すまでの残りを下端の線で |
 
-`useCamera()` は `state` のほかに `retry`(`{ at, seconds }`。次に開き直す時刻と待つ長さ)を返す。`unavailable` で開き直しを待っている間だけ入り、カメラ枠の文と線は `CameraNotice` が出す(待ち受けと顔の登録で共通)。
+`useCamera()` は `state` のほかに `retry`(`{ at, seconds }`。次に開き直す時刻と待つ長さ)と `info`(下の「カメラが出せる大きさ」)を返す。`retry` は `unavailable` で開き直しを待っている間だけ入り、カメラ枠の文と線は `CameraNotice` が出す(待ち受けと顔の登録で共通)。
+
+### カメラが出せる大きさ(`info`)
+
+カメラは対応する最大の大きさまでしか映像を出せない。それより大きい大きさを求めても、ブラウザが出せる近い大きさを選ぶだけなので、設定画面ではその最大までしか選ばせない(→ [画面](../ui/screens.md) の「映像の大きさ」)。そのために、映せたときにトラックから次を読み、`info` として返す。
+
+| 項目     | 中身                                                                                                     |
+| -------- | -------------------------------------------------------------------------------------------------------- |
+| `label`  | カメラの名前(`track.label`。例: `FaceTime HD Camera (Built-in)`)。ブラウザが教えなければ空               |
+| `max`    | カメラが出せる最大の大きさ(`track.getCapabilities()` の `width.max` / `height.max`)。読めなければ `null` |
+| `actual` | 映せたときに届いた映像の大きさ(`video.videoWidth` / `videoHeight`)                                       |
+
+- 一度も映していなければ `null`。映らなくなっても(`starting` / `unavailable`)消さずに最後の値を残す。保存してカメラを開き直す間に、設定画面で選べる大きさが揺れないようにするため。映し直せば新しいカメラの値に替わる。
+- Chromium の `getCapabilities()` は、カメラが対応する形式のうち最大の横と縦を返す(縮めたり切り取ったりできるので、下限は 1 になる)。そのため下限はスキーマの範囲を使い、上限だけをカメラの最大で狭める。
+- カメラの最大より小さい大きさは、カメラがその大きさに対応していなくてもブラウザが縮めたり切り取ったりして出す。縦横の比がカメラと違うと、映像の端が切れる。
 
 待ち受けと顔の登録の解析ループは `live` のときだけ動く。カメラ枠の左下に出す状況の文(「顔をさがしています」など)も `live` のときだけ出す。
 
@@ -240,6 +256,7 @@ sequenceDiagram
 | ---------------------------------------- | -------------------------------------- | -------------------------------------------------------------------- | -------------- |
 | 待ち受け                                 | カメラが `live`                        | `recognition.intervalMs`                                             | 400 ms         |
 | 待ち受け(本人確認中で、手を判定するとき) | 同上                                   | `recognition.intervalMs` と `gesture.pollIntervalMs` の短い方        | 400 ms         |
+| 待ち受け(画面を消している間)             | 同上                                   | `display.offIntervalMs`(顔があるかだけ。照合も手もしない)            | 1000 ms        |
 | 顔の登録(撮影前)                         | カメラが `live` で、保存中・完了でない | `recognition.intervalMs`                                             | 400 ms         |
 | 顔の登録(撮影中)                         | 同上                                   | `registration.sampleIntervalMs` と `recognition.intervalMs` の短い方 | 350 ms         |
 | 設定                                     | 解析しない(カメラは開いたまま)         | —                                                                    | —              |
@@ -250,22 +267,21 @@ sequenceDiagram
 
 カメラの取得と表示に関わる設定。全項目の一覧は [設定](../settings/settings.md) にある。
 
-| キー                            | 設定画面での名前                      | 既定値                                         | 内容                                                     |
-| ------------------------------- | ------------------------------------- | ---------------------------------------------- | -------------------------------------------------------- |
-| `camera.width`                  | カメラ › 映像の横幅                   | 640 px(160〜3840)                              | カメラに求める映像の横幅。保存するとカメラを開き直す     |
-| `camera.height`                 | カメラ › 映像の高さ                   | 480 px(120〜2160)                              | カメラに求める映像の高さ。保存するとカメラを開き直す     |
-| `camera.retrySeconds`           | カメラ › 開き直すまでの間隔           | 5 秒(1〜600)                                   | 開けなかったとき・映像が止まったときに待つ長さ           |
-| `appearance.cameraTreatment`    | 見た目 › カメラ映像の加工             | 青焼き(`cyanotype`)                            | 青焼き / そのまま。重いときは「そのまま」にする          |
-| `appearance.grainSize`          | 見た目 › 網点の大きさ                 | 2 px(1〜8)                                     | 青焼きの網点のセルの一辺                                 |
-| `appearance.motion`             | 見た目 › アニメーションを使う         | オン                                           | 切ると網点の揺れと現れる演出を止める                     |
-| `appearance.deepColor`          | 見た目 › 影の色                       | `#07166f`                                      | 映像の暗い部分                                           |
-| `appearance.fieldColor`         | 見た目 › 地の色                       | `#1131c4`                                      | 映像の中間の明るさ                                       |
-| `appearance.paperColor`         | 見た目 › 紙の色                       | `#eef1f8`                                      | 映像の明るい部分                                         |
-| `kioskText.cameraStarting`      | 文言: 待ち受け › カメラの準備中       | カメラを準備しています                         | `starting` のときにカメラ枠に出す                        |
-| `kioskText.cameraUnavailable`   | 文言: 待ち受け › カメラが使えないとき | カメラが見つかりません。接続を確かめてください | `unavailable` のときにカメラ枠に出す                     |
-| `recognition.intervalMs`        | 顔認識 › 照合の間隔                   | 400 ms                                         | 解析の基本の間隔                                         |
-| `gesture.pollIntervalMs`        | ジェスチャー › 判定の間隔             | 700 ms                                         | 手を判定している間の間隔(照合の間隔より短いときだけ効く) |
-| `registration.sampleIntervalMs` | 顔の登録 › 撮る間隔                   | 350 ms                                         | 撮影中の間隔(照合の間隔より短いときだけ効く)             |
+| キー                            | 設定画面での名前                       | 既定値                                         | 内容                                                                                             |
+| ------------------------------- | -------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `camera.resolution`             | カメラ › 映像の大きさ                  | 640 × 480 px(横 160〜3840、縦 120〜2160)       | カメラに求める映像の大きさ。設定画面ではいまのカメラが出せる最大まで。保存するとカメラを開き直す |
+| `camera.retrySeconds`           | カメラ › 開き直すまでの間隔            | 5 秒(1〜600)                                   | 開けなかったとき・映像が止まったときに待つ長さ                                                   |
+| `appearance.cameraTreatment`    | 見た目 › カメラ映像の加工              | 青焼き(`cyanotype`)                            | 青焼き / そのまま。重いときは「そのまま」にする                                                  |
+| `appearance.grainSize`          | 見た目 › 網点の大きさ                  | 2 px(1〜8)                                     | 青焼きの網点のセルの一辺                                                                         |
+| `appearance.motion`             | 見た目 › アニメーションを使う          | オン                                           | 切ると網点の揺れと現れる演出を止める                                                             |
+| `appearance.deepColor`          | 見た目 › 影の色                        | `#07166f`                                      | 映像の暗い部分                                                                                   |
+| `appearance.fieldColor`         | 見た目 › 地の色                        | `#1131c4`                                      | 映像の中間の明るさ                                                                               |
+| `appearance.paperColor`         | 見た目 › 紙の色                        | `#eef1f8`                                      | 映像の明るい部分                                                                                 |
+| `kioskText.cameraStarting`      | 文言 › 待ち受け › カメラの準備中       | カメラを準備しています                         | `starting` のときにカメラ枠に出す                                                                |
+| `kioskText.cameraUnavailable`   | 文言 › 待ち受け › カメラが使えないとき | カメラが見つかりません。接続を確かめてください | `unavailable` のときにカメラ枠に出す                                                             |
+| `recognition.intervalMs`        | 顔認識 › 照合の間隔                    | 400 ms                                         | 解析の基本の間隔                                                                                 |
+| `gesture.pollIntervalMs`        | ジェスチャー › 判定の間隔              | 700 ms                                         | 手を判定している間の間隔(照合の間隔より短いときだけ効く)                                         |
+| `registration.sampleIntervalMs` | 顔の登録 › 撮る間隔                    | 350 ms                                         | 撮影中の間隔(照合の間隔より短いときだけ効く)                                                     |
 
 ### 設定になっていない固定値
 
@@ -284,5 +300,4 @@ sequenceDiagram
 次のものはまだない。計画は [設計方針と計画](../overview/design-plan.md) にある。
 
 - カメラの選択(複数のカメラから選ぶ)。
-- 人がいないときの減光・消灯と、消灯中に解析の頻度を下げて人が来たら点ける仕組み。設定の `display.*` はあるが、それを使うコードはまだない。
 - 本番機での Chromium の設定(カメラ許可のポリシーなど)と、それを置く `prod/`。

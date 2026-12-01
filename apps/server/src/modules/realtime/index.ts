@@ -29,5 +29,8 @@ export function createRealtimeModule(deps: {
   deps.bus.on("vision.models", ({ status }) => {
     hub.broadcast({ type: "vision.models", status });
   });
+  deps.bus.on("upstream.status", ({ status }) => {
+    hub.broadcast({ type: "upstream.status", status });
+  });
   return hub;
 }

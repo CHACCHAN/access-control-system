@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { ATTENDANCE_STATUSES } from "../attendance";
+import { checkTemplate } from "../json-template";
 import { defineSection } from "./define";
 import { TTS_TEXT_MAX_LENGTH } from "./limits";
 
 /**
- * 設定項目の定義。ここに項目を足すと、設定画面・保存・検証・変更通知のすべてに反映される。
+ * 設定項目の定義。ここに項目を足すと、設定画面・保存・検証・変更通知のすべてに反映される
+ * (設定画面のどのページに出すかは apps/kiosk/src/features/settings/layout.ts で決める)。
  * コード側に値を直接書かず、必ずここを通すこと。
  */
 
@@ -67,6 +69,27 @@ const buttonText = (title: string, description: string, fallback: string) =>
     .default(fallback)
     .meta({ title, ...(description ? { description } : {}) });
 
+/**
+ * 上流 API とやり取りする JSON の形(packages/contracts/src/json-template.ts)。
+ * required の {{key}} がないと保存できない。list なら一覧の配列も要る
+ */
+const jsonTemplate = (
+  title: string,
+  description: string,
+  fallback: unknown,
+  required: readonly string[],
+  list = false,
+) =>
+  z
+    .string()
+    .max(4000)
+    .superRefine((value, ctx) => {
+      const problem = checkTemplate(value, required, { list });
+      if (problem) ctx.addIssue({ code: "custom", message: problem });
+    })
+    .default(JSON.stringify(fallback, null, 2))
+    .meta({ title, description, ui: "textarea" });
+
 const colorField = (title: string, description: string, fallback: string) =>
   z
     .string()
@@ -86,36 +109,119 @@ export const settingsSections = {
       ),
       upstreamValues: statusText(
         "上流での値",
-        "上流 API がこの状態を表すのに使っている文字列",
+        "上流 API がこの状態を表すのに使っている文字列。取り込み・送信・通知のどれにも使う",
         statusLabels,
       ),
     },
   ),
 
   upstream: defineSection(
-    { title: "上流 API", description: "メンバーと在室状態の正本を持つ外部サーバーとの接続" },
     {
-      membersEndpoint: z
-        .string()
-        .default("")
-        .meta({ title: "メンバー一覧の URL", description: "GET で取得する", ui: "url" }),
-      attendanceEndpoint: z
-        .string()
-        .default("")
-        .meta({ title: "状態更新の URL", description: "POST で送る", ui: "url" }),
+      title: "上流 API",
+      description:
+        "メンバーと在室状態の正本を持つ外部サーバーとの接続。メンバーを取り込み、状態の変更と登録した顔を送り、ほかの端末での変更の通知を受け取る",
+    },
+    {
+      enabled: z.boolean().default(true).meta({
+        title: "上流 API とつなぐ",
+        description:
+          "切ると、取り込み・送信・通知の受け取りをすべて止める。送信待ちの分は残り、入れ直すと送る",
+      }),
+      membersEndpoint: z.string().default("").meta({
+        title: "メンバー一覧の URL",
+        description: "GET で取得する。空なら上流 API とはつながない",
+        ui: "url",
+      }),
+      membersTemplate: jsonTemplate(
+        "メンバー一覧の応答の読み方",
+        "受け取る JSON の形を書き、読む位置に {{username}}(上流での ID)・{{name}}・{{status}} と、あれば {{iconUrl}}(写真)・{{descriptor}}(512 次元の顔ベクトル)を置く。一覧の配列には 1 件分だけ書く",
+        [
+          {
+            username: "{{username}}",
+            name: "{{name}}",
+            status: "{{status}}",
+            iconUrl: "{{iconUrl}}",
+            descriptor: "{{descriptor}}",
+          },
+        ],
+        ["username", "name", "status"],
+        true,
+      ),
+      syncIntervalSeconds: z.number().int().min(10).max(3600).default(300).meta({
+        title: "全件同期の間隔",
+        description: "上流からメンバー一覧を取り直す間隔",
+        unit: "秒",
+        step: 10,
+      }),
+      linkByName: z.boolean().default(true).meta({
+        title: "名前が同じメンバーを自動でひも付ける",
+        description:
+          "この端末で追加したメンバーと上流のメンバーの名前(空白と全角・半角の違いは無視)が 1 人ずつだけ一致したら、同じ人とみなす。上流のメンバーがもういれば、そちらに顔と履歴を移してまとめる",
+      }),
+      removeMissing: z.boolean().default(true).meta({
+        title: "上流にいなくなったメンバーを消す",
+        description: "全件同期の一覧から消えた人を、顔と履歴ごと消す。一覧が空のときは消さない",
+      }),
+      attendanceEndpoint: z.string().default("").meta({
+        title: "状態更新の URL",
+        description: "POST で送る。空なら状態の変更は送らない",
+        ui: "url",
+      }),
+      attendanceTemplate: jsonTemplate(
+        "状態更新で送る JSON",
+        "{{username}}(上流での ID)・{{name}}・{{status}}(上流での値)を置いた位置に値が入る",
+        { userName: "{{username}}", name: "{{name}}", newStatus: "{{status}}" },
+        ["status"],
+      ),
+      collapseQueued: z.boolean().default(true).meta({
+        title: "送信待ちの状態変更は最後の 1 件だけ送る",
+        description:
+          "上流が止まっている間に同じ人の状態が何度も変わったら、最後の状態だけを送る。切ると古い順に全部送る",
+      }),
       faceEndpoint: z.string().default("").meta({
         title: "顔登録の URL",
-        description: "POST で送る。末尾にメンバーの ID が付く",
+        description: "POST で送る。末尾に /上流での ID が付く。空なら顔は送らない",
         ui: "url",
+      }),
+      faceTemplate: jsonTemplate(
+        "顔登録で送る JSON",
+        "{{descriptor}}(512 次元の顔ベクトル)と {{username}} を置いた位置に値が入る",
+        { descriptor: "{{descriptor}}" },
+        ["descriptor"],
+      ),
+      sendFaces: z.boolean().default(true).meta({
+        title: "登録した顔を上流へ送る",
+        description:
+          "上流とひも付いたメンバーの顔をこの端末で登録したとき、その人の顔の平均を 1 つ送る",
       }),
       socketEndpoint: z.string().default("").meta({
         title: "Socket.IO の URL",
-        description: "状態が変わったときの通知を受け取る",
+        description: "ほかの端末で状態が変わったときの通知を受け取る。空なら受け取らない",
         ui: "url",
+      }),
+      socketEvent: z
+        .string()
+        .trim()
+        .min(1, "空にできません")
+        .max(100)
+        .default("statusUpdated")
+        .meta({
+          title: "通知のイベント名",
+        }),
+      socketTemplate: jsonTemplate(
+        "通知の読み方",
+        "受け取る JSON の形を書き、{{username}} と {{status}} を読む位置に置く。読めない通知が来たら一覧を取り直す",
+        { userName: "{{username}}", newStatus: "{{status}}" },
+        ["username", "status"],
+      ),
+      reconnectSeconds: z.number().int().min(1).max(300).default(5).meta({
+        title: "Socket.IO のつなぎ直しの間隔",
+        unit: "秒",
       }),
       apiToken: z.string().default("").meta({
         title: "API トークン",
-        description: "Authorization ヘッダーにそのまま入れる(例: Bearer xxxx)",
+        description:
+          "Authorization ヘッダーにそのまま入れる(例: Bearer xxxx)。HTTP の取得・送信と Socket.IO の接続の両方に付ける",
         secret: true,
       }),
       requestTimeoutMs: z.number().int().min(1000).max(60000).default(10000).meta({
@@ -123,11 +229,15 @@ export const settingsSections = {
         unit: "ミリ秒",
         step: 500,
       }),
-      syncIntervalSeconds: z.number().int().min(10).max(3600).default(300).meta({
-        title: "全件同期の間隔",
-        description: "上流からメンバー一覧を取り直す間隔",
+      retryMinSeconds: z.number().int().min(1).max(600).default(5).meta({
+        title: "送り直しを待つ時間(最初)",
+        description: "送れなかったら、この時間から倍々に延ばして送り直す",
         unit: "秒",
-        step: 10,
+      }),
+      retryMaxSeconds: z.number().int().min(5).max(3600).default(300).meta({
+        title: "送り直しを待つ時間(上限)",
+        unit: "秒",
+        step: 5,
       }),
     },
   ),
@@ -210,19 +320,26 @@ export const settingsSections = {
       description: "カメラから受け取る映像の大きさと、カメラが使えないときに開き直す間隔",
     },
     {
-      width: z.number().int().min(160).max(3840).default(640).meta({
-        title: "映像の横幅",
-        description:
-          "カメラに求める映像の大きさ。カメラが対応していなければ近い大きさになる。大きくすると細かく映るが、表示と顔認識が重くなる。保存するとカメラを開き直す",
-        unit: "px",
-        step: 8,
-      }),
-      height: z.number().int().min(120).max(2160).default(480).meta({
-        title: "映像の高さ",
-        description: "横幅と組にして、カメラに求める映像の大きさを決める",
-        unit: "px",
-        step: 8,
-      }),
+      resolution: z
+        .object({
+          width: z.number().int().min(160).max(3840).default(640).meta({
+            title: "横",
+            unit: "px",
+            step: 8,
+          }),
+          height: z.number().int().min(120).max(2160).default(480).meta({
+            title: "縦",
+            unit: "px",
+            step: 8,
+          }),
+        })
+        .prefault({})
+        .meta({
+          title: "映像の大きさ",
+          description:
+            "カメラに求める映像の大きさ。設定画面は、いまつながっているカメラが出せる最大の大きさまでしか選ばせない。大きくすると細かく映るが、表示と顔認識が重くなる。保存するとカメラを開き直す",
+          ui: "cameraResolution",
+        }),
       retrySeconds: z.number().min(1).max(600).default(5).meta({
         title: "開き直すまでの間隔",
         description:
@@ -429,7 +546,7 @@ export const settingsSections = {
     {
       title: "画面",
       description:
-        "人がいないときの減光と消灯、お知らせの表示。減光と消灯は本番機の画面の操作を作るまで効かない(未実装)",
+        "人がいないときに画面を暗くする・消す動きと、お知らせの表示。消すときはディスプレイの電源は切らず、画面を黒で覆う(疑似消灯)。どちらも待ち受けの画面でだけ働く",
     },
     {
       noticeSeconds: z.number().int().min(1).max(60).default(8).meta({
@@ -437,26 +554,44 @@ export const settingsSections = {
         description: "状態を記録できなかったときなどに、画面の下に出すお知らせ",
         unit: "秒",
       }),
-      dimEnabled: z.boolean().default(false).meta({
+      dimEnabled: z.boolean().default(true).meta({
         title: "人がいないとき暗くする",
-        description: "未実装。今はオンにしても変わらない",
+        description:
+          "顔が映らず、画面にも触れられない時間が続いたら暗くする。顔が映るか画面に触れると元に戻る。暗いままでもボタンは押せる",
       }),
       dimAfterSeconds: z.number().int().min(1).max(600).default(10).meta({
         title: "暗くするまでの時間",
         unit: "秒",
       }),
-      dimOpacity: z.number().min(0).max(1).default(0.55).meta({
+      dimOpacity: z.number().min(0.05).max(0.95).default(0.55).meta({
         title: "暗さ",
+        description: "画面に重ねる黒の濃さ。大きいほど暗い",
         ui: "slider",
         step: 0.05,
       }),
-      screenOffEnabled: z
-        .boolean()
-        .default(false)
-        .meta({ title: "一定時間で画面を消す", description: "未実装。今はオンにしても変わらない" }),
+      screenOffEnabled: z.boolean().default(true).meta({
+        title: "一定時間で画面を消す",
+        description:
+          "人がいない時間がさらに続いたら、画面を真っ黒にする(ディスプレイの電源は切らない)。消えている間に画面に触れると点くだけで、下のボタンは押されない",
+      }),
       screenOffMinutes: z.number().int().min(1).max(240).default(10).meta({
         title: "画面を消すまでの時間",
+        description: "人がいなくなってから数える(暗くするまでの時間も含む)",
         unit: "分",
+      }),
+      offIntervalMs: z.number().int().min(200).max(5000).default(1000).meta({
+        title: "消している間に顔をさがす間隔",
+        description:
+          "画面を消している間は、この間隔で顔があるかだけを調べる(だれかの照合はしない)。長くすると CPU を使わないが、点くのが遅れる",
+        unit: "ミリ秒",
+        step: 100,
+      }),
+      wakeFaceRatio: z.number().min(0).max(0.5).default(0.1).meta({
+        title: "人がいるとみなす顔の大きさ",
+        description:
+          "画面の横幅に対する顔の幅の割合。これより大きく映った顔があれば、人がいるとみなして暗くしない・画面を点ける。0 にするとどんな大きさの顔でも。遠くを通る人で点いてしまうときは大きくする",
+        ui: "slider",
+        step: 0.01,
       }),
     },
   ),
@@ -639,7 +774,7 @@ export const settingsSections = {
       allowEdit: z.boolean().default(true).meta({
         title: "この端末だけのメンバーを直せるようにする",
         description:
-          "名前の変更・顔のデータの削除・メンバーの削除。上流 API のメンバーは、オンでも上流でしか直せない",
+          "名前の変更・顔のデータの削除・メンバーの削除・上流のメンバーへのまとめ。上流 API のメンバーは、オンでも上流でしか直せない",
       }),
       timeoutSeconds: z.number().int().min(5).max(600).default(30).meta({
         title: "自動で閉じるまでの時間",
@@ -654,7 +789,7 @@ export const settingsSections = {
     {
       title: "文言: メンバーの操作",
       description:
-        "一覧のメンバーを押したときの画面に出す文。{name} は名前、{status} は状態、{since} は今の状態になった時刻、{count} は顔の枚数",
+        "一覧のメンバーを押したときの画面に出す文。{name} は名前、{status} は状態、{since} は今の状態になった時刻、{count} は顔の枚数、{target} はまとめる先の名前",
     },
     {
       lead: text("見出しの上の文", "", "メンバーを選びました"),
@@ -682,6 +817,16 @@ export const settingsSections = {
         "顔のデータを消す",
       ),
       deleteMember: buttonText("メンバーを消すボタン", "", "メンバーを消す"),
+      merge: buttonText(
+        "上流のメンバーにまとめるボタン",
+        "この端末だけのメンバーで、上流のメンバーが 1 人以上いるときに出す",
+        "上流のメンバーにまとめる",
+      ),
+      mergeLead: text(
+        "まとめる先を選ぶときの文",
+        "",
+        "{name}さんと同じ人を選んでください。顔と状態の履歴がその人に移ります",
+      ),
       confirmDeleteFaces: text(
         "顔のデータを消す前の確認",
         "",
@@ -692,6 +837,12 @@ export const settingsSections = {
         "",
         "{name}さんを消します。登録した顔と状態の履歴もいっしょに消え、元に戻せません",
       ),
+      confirmMerge: text(
+        "まとめる前の確認",
+        "{target} はまとめる先の名前",
+        "{name}さんを{target}さんにまとめます。この端末の{name}さんは消え、元に戻せません",
+      ),
+      confirmMergeYes: buttonText("まとめるボタン", "確認のあとに押すボタン", "まとめる"),
       confirmYes: buttonText("消すボタン", "確認のあとに押すボタン", "消す"),
       cancel: buttonText("やめるボタン", "名前の変更と、消す前の確認をやめる", "やめる"),
       close: buttonText("閉じるボタン", "", "閉じる"),

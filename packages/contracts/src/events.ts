@@ -1,6 +1,7 @@
 import type { MemberView } from "./members";
 import type { MonitorSample } from "./monitor";
 import type { SettingKey, SettingsSnapshot } from "./settings";
+import type { UpstreamStatus } from "./upstream";
 import type { VisionModelsStatus } from "./vision";
 
 /** サーバーからキオスクへ WebSocket で送るイベント */
@@ -26,4 +27,9 @@ export type ServerEvent =
   | {
       type: "vision.models" | "vision.handModels";
       status: VisionModelsStatus;
+    }
+  | {
+      /** 上流 API との取り込み・送信・通知の状態が変わった */
+      type: "upstream.status";
+      status: UpstreamStatus;
     };

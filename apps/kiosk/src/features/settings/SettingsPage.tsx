@@ -7,21 +7,35 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { sound } from "../sound/sound";
-import { AboutPanel } from "./AboutPanel";
 import { DraftValues } from "./draft";
-import { FieldInput } from "./fields/FieldInput";
+import {
+  isAdvancedKey,
+  type LayoutPage,
+  layoutPages,
+  pageKeys,
+  pageOfKey,
+  settingsLayout,
+} from "./layout";
+import { PageView, type RowState, SearchView } from "./SettingsContent";
+import { SettingsNav } from "./SettingsNav";
 import { useSettingsContext } from "./SettingsProvider";
-import { type FormField, formSections } from "./schemaForm";
+import { formFields } from "./schemaForm";
+import { searchSettings } from "./search";
 
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * 設定画面。項目はすべて packages/contracts のスキーマから自動で並ぶ。
+ * 設定画面。入力部品は packages/contracts のスキーマから自動で選び、並べ方は layout.ts で決める。
+ * 左に分類ごとのページの一覧とさがす欄、右に選んだページ(またはさがした結果)を出す。
  * 変更は下書きに溜め、「保存」でまとめて送る。
  */
 export function SettingsPage() {
   const { snapshot, loadError, connection, save } = useSettingsContext();
-  const [activeSection, setActiveSection] = useState(formSections[0]?.key);
+  const [activePageId, setActivePageId] = useState(layoutPages[0]?.id);
+  /** さがす言葉。空でなければ、ページの代わりにさがした結果を出す */
+  const [query, setQuery] = useState("");
+  /** 「詳しい設定」を開いたページ */
+  const [openAdvanced, setOpenAdvanced] = useState<Set<string>>(new Set());
   /** 編集中の値(キー → 値)。保存されるまでサーバーには送らない */
   const [draft, setDraft] = useState<Partial<Record<SettingKey, unknown>>>({});
   /** 初期値に戻す予定のキー */
@@ -37,10 +51,9 @@ export function SettingsPage() {
 
   // 効果音の試し聞きは、画面を離れたら保存されている設定に戻す
   useEffect(() => () => sound.endPreview(), []);
-  const section = useMemo(
-    () => formSections.find((s) => s.key === activeSection) ?? formSections[0],
-    [activeSection],
-  );
+  const page = layoutPages.find((p) => p.id === activePageId) ?? layoutPages[0];
+  const category = settingsLayout.find((c) => c.pages.includes(page as LayoutPage));
+  const hits = useMemo(() => searchSettings(query, (key) => formFields.get(key)?.node), [query]);
 
   if (!snapshot) {
     return (
@@ -117,10 +130,13 @@ export function SettingsPage() {
         setNotice("保存しました");
       } else {
         setErrors(result.errors);
-        // エラーのある項目が入っているセクションへ移動する
-        const firstKey = Object.keys(result.errors)[0];
-        const target = formSections.find((s) => s.fields.some((f) => f.key === firstKey));
-        if (target) setActiveSection(target.key);
+        // エラーのある項目が入っているページへ移動する(詳しい設定の項目なら、そこも開く)
+        const firstKey = Object.keys(result.errors)[0] ?? "";
+        const target = pageOfKey(firstKey);
+        if (target) openPage(target);
+        if (target && isAdvancedKey(firstKey)) {
+          setOpenAdvanced((prev) => new Set(prev).add(target.id));
+        }
       }
     } catch (error) {
       setErrors({ _: String(error) });
@@ -129,10 +145,23 @@ export function SettingsPage() {
     }
   };
 
-  const sectionHasChanges = (key: string) =>
-    formSections
-      .find((s) => s.key === key)
-      ?.fields.some((f) => f.key in draft || resets.has(f.key) || f.key in errors);
+  const pageHasChanges = (target: LayoutPage) =>
+    pageKeys(target).some((key) => key in draft || resets.has(key) || key in errors);
+
+  /** ページを開く。さがしている途中なら、さがすのをやめる */
+  function openPage(target: LayoutPage) {
+    setActivePageId(target.id);
+    setQuery("");
+  }
+
+  const rows: RowState = {
+    value: displayedValue,
+    dirty: (key) => key in draft || resets.has(key),
+    overridden: isOverridden,
+    error: (key) => errors[key],
+    change,
+    reset: resetToDefault,
+  };
 
   return (
     <div className="on-paper flex h-full flex-col bg-paper text-field">
@@ -150,6 +179,16 @@ export function SettingsPage() {
           キオスクに戻る
         </Link>
         <h1 className="display text-4xl font-light">設定</h1>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="設定をさがす"
+          aria-label="設定をさがす"
+          autoComplete="off"
+          spellCheck={false}
+          className="field w-96 text-lg"
+        />
         {leaving && dirtyCount > 0 ? (
           <div className="ml-auto flex items-center gap-4" role="alert">
             <p className="font-medium text-warn-ink">
@@ -184,54 +223,35 @@ export function SettingsPage() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <nav className="w-72 shrink-0 overflow-y-auto border-r border-field/20 py-6">
-          {formSections.map((s) => {
-            const active = s.key === section?.key;
-            return (
-              <button
-                key={s.key}
-                type="button"
-                onClick={() => setActiveSection(s.key)}
-                aria-current={active ? "page" : undefined}
-                className={`flex w-full items-center justify-between px-12 py-3.5 text-left text-lg transition-colors ${
-                  active ? "bg-field text-paper" : "hover:bg-field/8"
-                }`}
-              >
-                {s.title}
-                {sectionHasChanges(s.key) && (
-                  <span className={`text-sm ${active ? "text-paper/80" : "text-field/70"}`}>
-                    変更あり
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        <SettingsNav
+          activePageId={query.trim() ? null : (page?.id ?? null)}
+          onOpenPage={openPage}
+          hasChanges={pageHasChanges}
+        />
 
-        <main className="min-w-0 flex-1 overflow-y-auto px-14 py-10">
+        <main className="min-w-0 flex-1 overflow-y-auto px-14 pt-10 pb-24">
           <DraftValues value={displayedValue}>
-            {section && (
-              <div key={section.key} className="max-w-5xl motion-safe:animate-fade">
-                <h2 className="display text-5xl font-light">{section.title}</h2>
-                {section.description && (
-                  <p className="mt-3 text-lg text-field/70">{section.description}</p>
-                )}
-                <div className="mt-8">
-                  {section.fields.map((field) => (
-                    <FieldRow
-                      key={field.key}
-                      field={field}
-                      value={displayedValue(field.key)}
-                      dirty={field.key in draft || resets.has(field.key)}
-                      overridden={isOverridden(field.key)}
-                      error={errors[field.key]}
-                      onChange={(value) => change(field.key, value)}
-                      onReset={() => resetToDefault(field.key)}
-                    />
-                  ))}
-                </div>
-                {section.key === "system" && <AboutPanel settings={snapshot.values} />}
-              </div>
+            {query.trim() ? (
+              <SearchView query={query} hits={hits} rows={rows} onOpenPage={openPage} />
+            ) : (
+              page &&
+              category && (
+                <PageView
+                  key={page.id}
+                  category={category}
+                  page={page}
+                  rows={rows}
+                  settings={snapshot.values}
+                  advancedOpen={openAdvanced.has(page.id)}
+                  onToggleAdvanced={() =>
+                    setOpenAdvanced((prev) => {
+                      const next = new Set(prev);
+                      if (!next.delete(page.id)) next.add(page.id);
+                      return next;
+                    })
+                  }
+                />
+              )
             )}
           </DraftValues>
         </main>
@@ -259,44 +279,5 @@ export function SettingsPage() {
         </button>
       </footer>
     </div>
-  );
-}
-
-function FieldRow(props: {
-  field: FormField;
-  value: unknown;
-  dirty: boolean;
-  overridden: boolean;
-  error?: string;
-  onChange: (value: unknown) => void;
-  onReset: () => void;
-}) {
-  const { field, value, dirty, overridden, error, onChange, onReset } = props;
-  return (
-    <section className="relative grid gap-4 border-t border-dotted border-field/30 py-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:gap-10">
-      {/* 未保存の変更がある項目は、左端に線を引く */}
-      {dirty && (
-        <span aria-hidden="true" className="absolute top-6 bottom-6 -left-5 w-[3px] bg-field" />
-      )}
-      <div>
-        <label htmlFor={field.key} className="text-lg font-medium">
-          {field.node.title}
-        </label>
-        {field.node.description && <p className="mt-1 text-field/70">{field.node.description}</p>}
-        {overridden && (
-          <button
-            type="button"
-            onClick={onReset}
-            className="mt-2 text-sm text-field/70 underline underline-offset-4 hover:text-field"
-          >
-            初期値に戻す
-          </button>
-        )}
-      </div>
-      <div className="min-w-0 self-center">
-        <FieldInput id={field.key} node={field.node} value={value} onChange={onChange} />
-        {error && <p className="mt-2 font-medium text-warn-ink">{error}</p>}
-      </div>
-    </section>
   );
 }

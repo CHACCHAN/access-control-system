@@ -6,7 +6,8 @@ declare module "zod" {
   interface GlobalMeta {
     /** 入力部品の指定。省略すると型から自動で選ぶ */
     /** ttsSpeaker: VOICEVOX から読み込んだ話者の一覧から選ぶ */
-    ui?: "slider" | "textarea" | "time" | "url" | "color" | "ttsSpeaker";
+    /** cameraResolution: 横と縦の組(object)。いまのカメラが出せる最大の大きさまでの中から選ぶ */
+    ui?: "slider" | "textarea" | "time" | "url" | "color" | "ttsSpeaker" | "cameraResolution";
     /**
      * 秘密の値(API トークンなど)。文字列の最上位の項目にだけ付ける。
      * キオスクへ送る値(GET /api/settings、settings.changed)と変更履歴では伏せ、
