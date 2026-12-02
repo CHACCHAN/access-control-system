@@ -14,6 +14,7 @@ beforeAll(async () => {
   await writeFile(join(dist, "index.html"), "<!doctype html><title>ACS</title>");
   await writeFile(join(dist, "assets", "main.js"), "console.log('kiosk')");
   await writeFile(join(dist, "assets", "ort.wasm"), new Uint8Array([0, 97, 115, 109]));
+  await writeFile(join(dist, "assets", "ort.mjs"), "export default 1");
 });
 
 afterAll(async () => {
@@ -44,7 +45,7 @@ describe("kioskStatic と COOP/COEP", () => {
     }
   });
 
-  test("ビルドしたファイルはそのまま返す(WASM の型も付ける)", async () => {
+  test("ビルドしたファイルはそのまま返す(WASM と .mjs の型も付ける)", async () => {
     const js = await server().request("/assets/main.js");
     expect(js.status).toBe(200);
     expect(await js.text()).toBe("console.log('kiosk')");
@@ -52,6 +53,11 @@ describe("kioskStatic と COOP/COEP", () => {
 
     const wasm = await server().request("/assets/ort.wasm");
     expect(wasm.headers.get("Content-Type")).toBe("application/wasm");
+
+    // 推論のスレッド用の Worker は onnxruntime-web の .mjs を読む。JavaScript の型でないと Worker を作れない
+    const mjs = await server().request("/assets/ort.mjs");
+    expect(mjs.headers.get("Content-Type")).toStartWith("text/javascript");
+    expectIsolated(mjs);
   });
 
   test("API は画面より先に答え、API の応答にも同じヘッダーを付ける", async () => {

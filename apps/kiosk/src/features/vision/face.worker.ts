@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { faceTurn, type RgbaImage } from "@acs/vision";
 import { FaceEngine, HandEngine } from "@acs/vision/engine";
+import { ortWasmPaths } from "@acs/vision/ort-files";
 import type {
   AnalyzedFace,
   AnalyzeOptions,
@@ -56,7 +57,11 @@ async function init(models: ModelUrls, threads: number) {
   await engine?.release();
   await hands?.release();
   hands = null;
-  engine = await FaceEngine.create({ detector, landmarks, recognizer }, { threads: usable });
+  // スレッド用の Worker が、このファイルではなく onnxruntime-web の .mjs を読むようにする(ort-files.ts)
+  engine = await FaceEngine.create(
+    { detector, landmarks, recognizer },
+    { threads: usable, wasmPaths: ortWasmPaths },
+  );
   if (models.hands) {
     try {
       const [palm, handpose] = await Promise.all([

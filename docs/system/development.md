@@ -166,7 +166,8 @@ compose の冒頭に「イメージのバージョンは `prod/compose.yaml` と
 - サーバーは env の `HOST`(既定 `127.0.0.1`)で待ち受けるので、3000 番には `workspace` コンテナの中からしか届かない。Vite の中継も VS Code のポートの転送もコンテナの中から `localhost:3000` につなぐので、このままで使える。Vite は `--host` ですべてのアドレスで待ち受ける。
 - Vite は開発時(`dev`)と `preview` で、`Cross-Origin-Opener-Policy: same-origin` と `Cross-Origin-Embedder-Policy: credentialless` を付けて配信する。こうすると `crossOriginIsolated` が `true` になり、`SharedArrayBuffer` を使った WASM のマルチスレッド推論ができる。`crossOriginIsolated` でないときは、推論は 1 スレッドで動く(`apps/kiosk/src/features/vision/face.worker.ts`)。ブラウザの開発者ツールのコンソールで `crossOriginIsolated` と打てば確かめられる。COEP を `require-corp` にしないのは、別のオリジンの画像(上流 API のメンバーの写真など)を読めるようにするため。
 - サーバー(Hono)も、すべての応答に同じ 2 つのヘッダーを付ける(`apps/server/src/lib/cross-origin-isolation.ts`)。本番で app が画面を配信するとき(`KIOSK_DIST_DIR`)に効く。値を変えるときは `vite.config.ts` とそろえる(→ [HTTP API と WebSocket](../api/http-api.md))。
-- `onnxruntime-web` は自分の場所から `.wasm` とスレッド用の Worker を読むので、Vite の事前バンドルから外している(`optimizeDeps.exclude`)。Worker は ES モジュールとして出す(`worker.format: "es"`)。
+- `onnxruntime-web` は自分の場所から `.wasm` とスレッド用の Worker を読むので、Vite の事前バンドルから外している(`optimizeDeps.exclude`)。Worker は ES モジュールとして出す(`worker.format: "es"`)。本番ビルドでは onnxruntime-web が推論の Worker に取り込まれるので、`.wasm` と `.mjs` の URL を `@acs/vision/ort-files` から渡している。渡さないとマルチスレッドの読み込みが終わらなくなる(→ [ブラウザ内推論](../vision/inference.md) の「onnxruntime-web の使い方」)。
+- マルチスレッドの推論は、開発時(`dev`)だけでなくビルドしたもの(`bun run build` のあと `bun run preview`、または本番のイメージ)でも確かめる。開発時は onnxruntime-web を別のファイルのまま配信するので、ビルドでだけ起きる不具合に気づけない。
 - `localhost` は安全なコンテキストとして扱われるので、`http` でもカメラ(`getUserMedia`)が使える。
 
 ## モデルの置き場所

@@ -32,8 +32,11 @@ export interface EngineModels {
 export interface EngineOptions {
   /** 推論に使うスレッド数(SharedArrayBuffer が使えるとき) */
   threads: number;
-  /** ort-wasm-simd-threaded.wasm の URL。バンドラーが付けた URL を渡す */
-  wasmUrl?: string;
+  /**
+   * ort-wasm-simd-threaded の .mjs と .wasm の URL(バンドラーが付けた URL。@acs/vision/ort-files)。
+   * バンドラーで推論の Worker に onnxruntime-web を取り込むときは必ず渡す(理由は ort-files.ts)
+   */
+  wasmPaths?: { mjs: string; wasm: string };
 }
 
 const sessionOptions: ort.InferenceSession.SessionOptions = {
@@ -59,7 +62,7 @@ export class FaceEngine {
     ort.env.logLevel = "error";
     ort.env.wasm.numThreads = options.threads;
     ort.env.wasm.proxy = false;
-    if (options.wasmUrl) ort.env.wasm.wasmPaths = { wasm: options.wasmUrl };
+    if (options.wasmPaths) ort.env.wasm.wasmPaths = options.wasmPaths;
     // メモリの山を小さくするため、1 つずつ読み込む
     const detector = await ort.InferenceSession.create(
       new Uint8Array(models.detector),

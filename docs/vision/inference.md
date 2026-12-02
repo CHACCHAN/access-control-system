@@ -247,8 +247,10 @@ Worker は `init` を受けると、モデルを次の手順で読む(`loadModel
 ## onnxruntime-web の使い方
 
 - パッケージは `onnxruntime-web` 1.31.1(`packages/vision/package.json`)。`onnxruntime-web/wasm`(WASM の実行プロバイダーだけを含む版)を import し、WebGPU や WebGL の実行プロバイダーは使わない。
-- 読み込む WASM は `ort-wasm-simd-threaded.wasm` の 1 種類で、SIMD とスレッドに対応している。onnxruntime-web は自分の場所(`import.meta.url`)からこの `.wasm` とスレッド用の Worker を読むので、`apps/kiosk/vite.config.ts` で `optimizeDeps.exclude: ["onnxruntime-web"]` にして事前バンドルせずにそのまま配信する。Worker は `worker.format: "es"` でビルドする。
-- `EngineOptions.wasmUrl`(`ort.env.wasm.wasmPaths` を指定する)は用意してあるが、今の Worker は渡していない。
+- 読み込む WASM は `ort-wasm-simd-threaded.wasm` の 1 種類で、SIMD とスレッドに対応している。開発時に onnxruntime-web が自分の場所(`import.meta.url`)から読むものを崩さないよう、`apps/kiosk/vite.config.ts` で `optimizeDeps.exclude: ["onnxruntime-web"]` にして事前バンドルせずにそのまま配信する。Worker は `worker.format: "es"` でビルドする。
+- Worker は `.wasm` と、それを動かす JS(`ort-wasm-simd-threaded.mjs`。Emscripten の出力)の URL を `EngineOptions.wasmPaths` で渡す(`ort.env.wasm.wasmPaths = { mjs, wasm }`)。URL は `@acs/vision/ort-files` が Vite の `?url` で取り出す(`packages/vision/src/ort-files.ts`。Vite でビルドするキオスクだけが import する)。
+  - **これを渡さないと、本番ビルドでマルチスレッドの読み込みが終わらない。** `onnxruntime-web/wasm` は bundle 版で、スレッド用の Worker を自分のファイル(`import.meta.url`)から作る。本番ビルドでは Vite がそれを推論の Worker(`face.worker-*.js`)に取り込むので、スレッド用の Worker も `face.worker-*.js` を読み、その `self.onmessage` が onnxruntime の受け口を上書きする。スレッドから準備できたという返事が来ないまま、`InferenceSession.create` が待ち続ける。1 本のときはスレッド用の Worker を作らないので起きない。開発時は onnxruntime-web を別のファイルのまま配信するので起きない。
+  - `mjs` を渡すと、onnxruntime-web は埋め込みの JS ではなくそのファイルを読み、スレッド用の Worker もそのファイル(ビルドでは `assets/ort-wasm-simd-threaded-*.mjs`)だけを読む。サーバーは `.mjs` を `text/javascript` で返す(`kiosk-static.test.ts` で確かめている)。
 - `FaceEngine.create` が ort の全体の設定をする。`ort.env.logLevel = "error"`、`ort.env.wasm.numThreads` にスレッド数、`ort.env.wasm.proxy = false`(すでに Worker の中なので、さらに別の Worker へは逃がさない)。`HandEngine.create` はこの設定を前提にするので、必ず `FaceEngine.create` のあとに呼ぶ。
 - セッションの設定は共通で、`executionProviders: ["wasm"]`、`graphOptimizationLevel: "all"`、`logSeverityLevel: 3`(エラーだけ)。`det_10g` は 640 px の入力を前提に出力の形が書かれていて、ほかの大きさで動かすと毎回警告が出る(結果は正しい)ため、警告を抑えている。
 - セッションはメモリの山を小さくするため、1 つずつ順に作る。
@@ -368,12 +370,13 @@ flowchart TD
 
 推論の前処理と後処理を、onnxruntime-web に依存しない純粋な関数として置き、`bun test` で確かめられるようにしている。onnxruntime-web を使う部分だけを別の入口に分ける。
 
-| 入口                 | ファイル                        | 中身                                                    |
-| -------------------- | ------------------------------- | ------------------------------------------------------- |
-| `@acs/vision`        | `packages/vision/src/index.ts`  | 純粋な関数と型。onnxruntime-web を読み込まない          |
-| `@acs/vision/engine` | `packages/vision/src/engine.ts` | `FaceEngine` / `HandEngine`(onnxruntime-web を読み込む) |
+| 入口                    | ファイル                           | 中身                                                                                 |
+| ----------------------- | ---------------------------------- | ------------------------------------------------------------------------------------ |
+| `@acs/vision`           | `packages/vision/src/index.ts`     | 純粋な関数と型。onnxruntime-web を読み込まない                                       |
+| `@acs/vision/engine`    | `packages/vision/src/engine.ts`    | `FaceEngine` / `HandEngine`(onnxruntime-web を読み込む)                              |
+| `@acs/vision/ort-files` | `packages/vision/src/ort-files.ts` | onnxruntime-web の `.wasm` と `.mjs` の URL(Vite の `?url`。Vite でビルドする側だけ) |
 
-照合などの軽い関数は画面側でも使う(`useRecognition` の `pickMatch`、顔の登録の `matchFace` / `l2normalize` など)。`@acs/vision` から取り出す限り WASM は読み込まれないので、画面のバンドルが重くならない。engine は Worker からだけ import する。
+照合などの軽い関数は画面側でも使う(`useRecognition` の `pickMatch`、顔の登録の `matchFace` / `l2normalize` など)。`@acs/vision` から取り出す限り WASM は読み込まれないので、画面のバンドルが重くならない。engine と ort-files は Worker からだけ import する。
 
 | ファイル       | 中身                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------- |
@@ -423,6 +426,7 @@ flowchart TD
 ### 調整の目安
 
 - **遠くの顔が見つからない** — `vision.detectionSize` を 480 / 640 に上げる(設定の説明のとおり重くなる)。
+- **2 本以上にすると「顔認識の準備をしています」のまま終わらない** — スレッド用の Worker が `ort-wasm-simd-threaded-*.mjs` を読んでいるかを開発者ツールで確かめる。`face.worker-*.js` を読んでいたら、`wasmPaths` が渡っていない(前述の「onnxruntime-web の使い方」)。
 - **推論が重い** — `vision.threads` が CPU のコア数に合っているか、cross-origin isolated で配信されているか(Worker が 1 本に落ちていないか)を確かめる。そのうえで `recognition.maxFaces` を減らす、`vision.detectionSize` を 320 にする、`recognition.intervalMs` を延ばす。顔ベクトルのモデル(`w600k_r50`、いちばん大きい約 170 MB のモデル)は、近くに映っている顔の数(最大 `maxFaces`)だけ毎回走る。
 - **顔でないものを顔と取る** — `vision.detectionScore` を上げる。
 
