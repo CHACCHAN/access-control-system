@@ -9,6 +9,7 @@ z.config(z.locales.ja());
 
 export * from "./attendance";
 export * from "./events";
+export * from "./host";
 export * from "./json-template";
 export * from "./members";
 export * from "./monitor";
@@ -23,7 +24,7 @@ export const healthResponseSchema = z.object({
 });
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 
-/** このソフトウェアについて(設定の「システム」に出す)。値はルートの package.json と env から作る */
+/** このソフトウェアについて(設定の「更新」に出す)。値はルートの package.json と env から作る */
 export interface AboutResponse {
   name: string;
   description: string;

@@ -16,7 +16,7 @@ export function SettingsNav(props: {
       <div className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2">
         {settingsLayout.map((category) => (
           <div key={category.title}>
-            <h2 className="px-10 pt-3 pb-1 text-sm font-medium text-field/60">{category.title}</h2>
+            <h2 className="px-10 pt-2 pb-1 text-sm font-medium text-field/60">{category.title}</h2>
             {category.pages.map((page) => {
               const active = page.id === activePageId;
               return (
@@ -25,7 +25,7 @@ export function SettingsNav(props: {
                   type="button"
                   onClick={() => onOpenPage(page)}
                   aria-current={active ? "page" : undefined}
-                  className={`flex w-full items-center justify-between px-10 py-2 text-left text-lg transition-colors ${
+                  className={`flex w-full items-center justify-between px-10 py-[7px] text-left text-lg transition-colors ${
                     active ? "bg-field text-paper" : "hover:bg-field/8"
                   }`}
                 >

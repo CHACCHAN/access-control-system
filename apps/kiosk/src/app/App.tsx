@@ -9,10 +9,12 @@ import { KioskPage } from "../pages/KioskPage";
 import { RegisterPage } from "../pages/RegisterPage";
 import { ServerEventsProvider } from "../shared/serverEvents";
 import { CyanoFilter, ThemeVars } from "../shared/theme/Theme";
+import { VersionWatcher } from "../shared/VersionWatcher";
 
 export function App() {
   return (
     <ServerEventsProvider>
+      <VersionWatcher />
       <SettingsProvider>
         <MembersProvider>
           <VisionProvider>

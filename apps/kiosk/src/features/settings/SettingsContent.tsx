@@ -1,4 +1,7 @@
 import type { SettingKey, Settings } from "@acs/contracts";
+import { LogsPanel } from "../host/LogsPanel";
+import { PowerPanel } from "../host/PowerPanel";
+import { UpdatePanel } from "../host/UpdatePanel";
 import { UpstreamPanel } from "../upstream/UpstreamPanel";
 import { AboutPanel } from "./AboutPanel";
 import { FieldInput } from "./fields/FieldInput";
@@ -142,7 +145,9 @@ export function PageView(props: {
       <p className="text-lg text-field/60">{category.title}</p>
       <h2 className="display text-5xl font-light">{page.title}</h2>
       {page.description && <p className="mt-3 text-lg text-field/70">{page.description}</p>}
-      {page.panel === "upstream" && <UpstreamPanel />}
+      {page.panels?.top === "upstream" && <UpstreamPanel />}
+      {page.panels?.top === "update" && <UpdatePanel />}
+      {page.panels?.top === "power" && <PowerPanel />}
       {page.groups.map((group, i) => (
         <GroupBlock key={group.title ?? i} group={group} keys={group.keys} rows={rows} showTitle />
       ))}
@@ -153,7 +158,8 @@ export function PageView(props: {
         forced={forced}
         onToggle={onToggleAdvanced}
       />
-      {page.panel === "about" && <AboutPanel settings={settings} />}
+      {page.panels?.bottom === "logs" && <LogsPanel lines={settings.system.logLines} />}
+      {page.panels?.bottom === "about" && <AboutPanel settings={settings} />}
     </div>
   );
 }

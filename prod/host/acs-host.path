@@ -1,0 +1,11 @@
+# /etc/systemd/system/acs-host.path
+# app(コンテナ)が依頼のフォルダにファイルを置いたら、acs-host.service を動かす(docs/system/host-agent.md)。
+# compose.yaml を /opt/acs/prod 以外に置いたときは、下のパスと /etc/acs/host.env の ACS_DIR を書き換える。
+[Unit]
+Description=ACS: app からの依頼(更新・再起動・音量・ログ)を見張る
+
+[Path]
+PathExistsGlob=/opt/acs/prod/data/host/requests/*
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,10 @@
-import type { MonitorSample, SettingKey, UpstreamStatus, VisionModelsStatus } from "@acs/contracts";
+import type {
+  HostStatus,
+  MonitorSample,
+  SettingKey,
+  UpstreamStatus,
+  VisionModelsStatus,
+} from "@acs/contracts";
 
 /**
  * モジュール間のやり取りに使うプロセス内イベントバス。
@@ -17,6 +23,8 @@ export interface DomainEvents {
   "upstream.enqueued": Record<string, never>;
   /** 上流 API との取り込み・送信・通知の状態が変わった */
   "upstream.status": { status: UpstreamStatus };
+  /** キオスク本体の操作(更新・音量・再起動など)の状態が変わった */
+  "host.status": { status: HostStatus };
 }
 
 type Handler<T> = (payload: T) => void | Promise<void>;

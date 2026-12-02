@@ -26,6 +26,14 @@ const envSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().optional(),
   ),
+  /**
+   * 本番機の acs-host とやり取りするフォルダ(requests/ に依頼を置き、state/ から返事を読む)。
+   * 指定しないと本体(更新・再起動・音量・ログ)は操作できない(開発環境)。docs/system/host-agent.md
+   */
+  HOST_AGENT_DIR: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().optional(),
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;

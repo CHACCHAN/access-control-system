@@ -25,13 +25,34 @@ import { searchSettings } from "./search";
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
+ * 開いていたページを覚えておく(更新のあとに画面が読み込み直されても、同じページに戻るように)。
+ * 使えない環境(プライベートウィンドウなど)では、いつも最初のページを開く
+ */
+const PAGE_KEY = "acs.settings.page";
+function savedPageId() {
+  try {
+    const id = sessionStorage.getItem(PAGE_KEY);
+    return layoutPages.some((p) => p.id === id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+function savePageId(id: string) {
+  try {
+    sessionStorage.setItem(PAGE_KEY, id);
+  } catch {
+    // 覚えられなくても困らない
+  }
+}
+
+/**
  * 設定画面。入力部品は packages/contracts のスキーマから自動で選び、並べ方は layout.ts で決める。
  * 左に分類ごとのページの一覧とさがす欄、右に選んだページ(またはさがした結果)を出す。
  * 変更は下書きに溜め、「保存」でまとめて送る。
  */
 export function SettingsPage() {
   const { snapshot, loadError, connection, save } = useSettingsContext();
-  const [activePageId, setActivePageId] = useState(layoutPages[0]?.id);
+  const [activePageId, setActivePageId] = useState(() => savedPageId() ?? layoutPages[0]?.id);
   /** さがす言葉。空でなければ、ページの代わりにさがした結果を出す */
   const [query, setQuery] = useState("");
   /** 「詳しい設定」を開いたページ */
@@ -151,6 +172,7 @@ export function SettingsPage() {
   /** ページを開く。さがしている途中なら、さがすのをやめる */
   function openPage(target: LayoutPage) {
     setActivePageId(target.id);
+    savePageId(target.id);
     setQuery("");
   }
 

@@ -1,0 +1,8 @@
+# /etc/systemd/system/acs-host.service
+# acs-host.path から動かす。依頼をすべて片付けたら終わる(docs/system/host-agent.md)
+[Unit]
+Description=ACS: app からの依頼を処理する
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/acs-host process

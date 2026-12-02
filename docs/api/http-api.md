@@ -95,6 +95,12 @@ zod のメッセージは日本語にしてある(`packages/contracts/src/index.
 | GET      | `/api/upstream`             | なし                                              | 200 `UpstreamStatus`       | —                             | `modules/upstream/routes.ts`   |
 | POST     | `/api/upstream/sync`        | なし                                              | 200 `UpstreamStatus`       | —                             | 同上                           |
 | POST     | `/api/upstream/retry`       | なし                                              | 200 `UpstreamStatus`       | —                             | 同上                           |
+| GET      | `/api/host`                 | なし                                              | 200 `HostStatus`           | —                             | `modules/host/routes.ts`       |
+| POST     | `/api/host/check`           | なし                                              | 200 `HostStatus`           | —                             | 同上                           |
+| POST     | `/api/host/update`          | なし                                              | 200 `HostStatus`           | 409, 500, 503, 504            | 同上                           |
+| POST     | `/api/host/reboot`          | なし                                              | 200 `HostStatus`           | 409, 500, 503, 504            | 同上                           |
+| POST     | `/api/host/poweroff`        | なし                                              | 200 `HostStatus`           | 409, 500, 503, 504            | 同上                           |
+| GET      | `/api/host/logs/:source`    | パス `source`(`HOST_LOG_SOURCES`)                 | 200 `HostLogsResponse`     | 400, 404, 500, 503, 504       | 同上                           |
 | GET      | `/api/vision/models`        | なし                                              | 200 `VisionModelsStatus`   | —                             | `modules/vision/routes.ts`     |
 | GET      | `/api/vision/hand-models`   | なし                                              | 200 `VisionModelsStatus`   | —                             | 同上                           |
 | GET      | `/api/vision/models/:name`  | パス `name`(ファイル名)、ヘッダー `If-None-Match` | 200 バイナリ / 304         | 404                           | 同上                           |
@@ -108,11 +114,11 @@ zod のメッセージは日本語にしてある(`packages/contracts/src/index.
 
 ### ヘルスチェック
 
-`GET /api/health` は `{"status": "ok", "version": "<APP_VERSION>"}` を返す(型 `HealthResponse`、スキーマ `healthResponseSchema`)。`version` は env の `APP_VERSION`。既定の `dev` のままなら、ルートの `package.json` の `version`。DB などの依存先は確かめない。キオスクからはまだ呼んでいない。本番で Chromium を開く前の待ち合わせに使う予定である(未実装)。
+`GET /api/health` は `{"status": "ok", "version": "<APP_VERSION>"}` を返す(型 `HealthResponse`、スキーマ `healthResponseSchema`)。`version` は env の `APP_VERSION`。既定の `dev` のままなら、ルートの `package.json` の `version`。DB などの依存先は確かめない。本番機の `acs-kiosk` は、これが応答してから Chromium を開く。acs-host は更新のあと、`version` が新しいバージョンになるのを待つ。キオスクは WebSocket がつながり直すたびに呼び、`version` が変わっていたら画面を読み込み直す(`apps/kiosk/src/shared/VersionWatcher.tsx`)。
 
 ### このソフトウェアについて(`/api/about`)
 
-`GET /api/about` は、設定の「キオスク本体」のページに出す情報を返す(型 `AboutResponse`)。サーバーの起動時に 1 度だけ作る(`apps/server/src/index.ts`)。
+`GET /api/about` は、設定の「更新」のページに出す情報を返す(型 `AboutResponse`)。サーバーの起動時に 1 度だけ作る(`apps/server/src/index.ts`)。
 
 | 項目          | 中身                                                                                |
 | ------------- | ----------------------------------------------------------------------------------- |
@@ -316,6 +322,78 @@ interface UpstreamStatus {
 }
 ```
 
+### キオスク本体の操作(`/api/host`)
+
+キオスク本体の更新・再起動・電源オフ・ログと、その状態。サーバーは本体を直接は操作せず、本番機の acs-host に頼む(→ [本体の操作(acs-host)](../system/host-agent.md))。env の `HOST_AGENT_DIR` がない環境(開発環境)では、状態は読めるが、操作は 503 で断る。
+
+- **`GET /api/host`**: 今わかっている状態(`HostStatus`)をすぐ返す。acs-host とのつながりと音量の確認は後ろで行い、結果は WebSocket の `host.status` で届く。
+- **`POST /api/host/check`**: GitHub のリリースを今すぐ確かめ、そのあとの状態を返す。確かめられなくても 200 で、理由は `release.error` に入る。
+- **`POST /api/host/update`**: いちばん新しいリリースへの更新を始める。`canUpdate` でなければ 409(更新している・電源を頼んだあと・新しいバージョンがない)。始めたら `update.state` が `running` の状態を返し、進み具合は `host.status` で届く。
+- **`POST /api/host/reboot`**・**`POST /api/host/poweroff`**: 3 秒ほどあとに再起動・電源オフする。更新している間は 409。頼めたら `power` が `reboot` / `poweroff` の状態を返す。
+- **`GET /api/host/logs/:source`**: ログの新しいほうの行(設定 `system.logLines`)。`source` は `app`・`postgres`・`voicevox`・`kiosk`・`chromium`・`sway`・`system`・`update`。`update` は最後の更新の記録で、1 度も更新していなければ 404。
+
+| 状態コード | 意味                                                                 |
+| ---------- | -------------------------------------------------------------------- |
+| 409        | 今はできない(更新している、電源を頼んだあと、新しいバージョンがない) |
+| 500        | acs-host が断った・失敗した(`busy` 以外の `code`)                    |
+| 503        | `HOST_AGENT_DIR` がなく、本体を操作できない                          |
+| 504        | acs-host から返事がない(設定 `system.hostTimeoutSeconds` を過ぎた)   |
+
+失敗したときの本文は `{ error: string }`(画面にそのまま出せる文)。
+
+```ts
+interface HostStatus {
+  version: string; // 今のバージョン(/api/health と同じ)
+  // acs-host とのつながり
+  agent:
+    | { state: "unconfigured" } // HOST_AGENT_DIR がない
+    | { state: "checking" }
+    | { state: "ready"; checkedAt: string }
+    | { state: "unreachable"; error: string; checkedAt: string };
+  // リポジトリ(設定 update.repository)のリリース
+  release:
+    | { state: "never" }
+    | { state: "checking" }
+    | {
+        state: "ok";
+        latest: HostRelease | null;
+        newer: boolean;
+        checkedAt: string;
+      }
+    | { state: "error"; error: string; checkedAt: string };
+  update: HostUpdateRun | null; // 最後の(今の)更新
+  canUpdate: boolean; // つながっていて、新しいリリースがあり、更新中でも電源を頼んだあとでもない
+  volume: {
+    percent: number | null;
+    readAt: string | null;
+    error: string | null;
+  };
+  nextRebootAt: string | null; // 次の定時再起動。オフなら null
+  power: "reboot" | "poweroff" | null; // 頼んだ(まもなく止まる)
+}
+
+interface HostRelease {
+  version: string; // 先頭の v を外したもの(2.1.0)
+  tag: string; // v2.1.0
+  name: string;
+  url: string;
+  publishedAt: string | null;
+  notes: string; // リリースノート(Markdown のまま)
+  prerelease: boolean;
+}
+
+interface HostUpdateRun {
+  state: "running" | "succeeded" | "failed" | "rolledBack";
+  step: "backup" | "pull" | "restart" | "health" | "rollback" | "done";
+  from: string;
+  to: string;
+  startedAt: string;
+  finishedAt: string | null;
+  reason: string | null; // backup-failed・pull-failed・restart-failed・health-timeout・rollback-failed
+  backup: string | null; // 更新の前に取った DB の退避(prod/ からの相対パス)
+}
+```
+
 ### 顔と手のモデル(`/api/vision`)
 
 モデルの取得と配信の仕組みは [サーバーのモジュール](../server/modules.md) の vision の節と [ブラウザ内推論](../vision/inference.md) にある。
@@ -361,7 +439,10 @@ VOICEVOX Engine への中継。仕組みは [効果音と読み上げ](../audio/
 - **`POST /api/tts/speak`**: 文を読んだ音声を返す。body は `ttsSpeakSchema`。
 
 ```json
-{ "text": "千葉 太郎さん、こんにちは", "voice": { "speaker": 3, "speedScale": 1.1 } }
+{
+  "text": "千葉 太郎さん、こんにちは",
+  "voice": { "speaker": 3, "speedScale": 1.1 }
+}
 ```
 
 | 項目    | 内容                                                                                                                                                                                                  |
@@ -387,15 +468,16 @@ VOICEVOX Engine への中継。仕組みは [効果音と読み上げ](../audio/
 
 ### イベントの一覧
 
-| `type`              | 中身                                                                                               | 送るとき                                                                                     |
-| ------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `settings.changed`  | `keys: SettingKey[]`(変わったキー)、`snapshot: SettingsSnapshot`(変更後の全設定。秘密の値は伏せる) | `PATCH /api/settings` で 1 つ以上の項目が変わったとき                                        |
-| `monitor.sample`    | `sample: MonitorSample`                                                                            | monitor が状態を取るたび(設定 `monitor.intervalSeconds`「取得の間隔」、既定 3 秒ごと)        |
-| `members.changed`   | `members: MemberView[]`(一覧全体)                                                                  | 人の追加・名前の変更・削除・まとめ、顔の登録、在室状態の変更、上流からの取り込みと通知       |
-| `faces.changed`     | なし                                                                                               | 顔の登録、顔のあった人の削除・まとめ、上流の顔の変更。キオスクは `GET /api/faces` で取り直す |
-| `upstream.status`   | `status: UpstreamStatus`                                                                           | 上流 API との取り込み・接続・送信キューの様子が変わるたび                                    |
-| `vision.models`     | `status: VisionModelsStatus`                                                                       | 顔のモデルの状態が変わるたび(取得中は約 0.5 秒ごとに進み具合)                                |
-| `vision.handModels` | `status: VisionModelsStatus`                                                                       | 手のモデルの状態が変わるたび                                                                 |
+| `type`              | 中身                                                                                               | 送るとき                                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `settings.changed`  | `keys: SettingKey[]`(変わったキー)、`snapshot: SettingsSnapshot`(変更後の全設定。秘密の値は伏せる) | `PATCH /api/settings` で 1 つ以上の項目が変わったとき                                                              |
+| `monitor.sample`    | `sample: MonitorSample`                                                                            | monitor が状態を取るたび(設定 `monitor.intervalSeconds`「取得の間隔」、既定 3 秒ごと)                              |
+| `members.changed`   | `members: MemberView[]`(一覧全体)                                                                  | 人の追加・名前の変更・削除・まとめ、顔の登録、在室状態の変更、上流からの取り込みと通知                             |
+| `faces.changed`     | なし                                                                                               | 顔の登録、顔のあった人の削除・まとめ、上流の顔の変更。キオスクは `GET /api/faces` で取り直す                       |
+| `upstream.status`   | `status: UpstreamStatus`                                                                           | 上流 API との取り込み・接続・送信キューの様子が変わるたび                                                          |
+| `vision.models`     | `status: VisionModelsStatus`                                                                       | 顔のモデルの状態が変わるたび(取得中は約 0.5 秒ごとに進み具合)                                                      |
+| `vision.handModels` | `status: VisionModelsStatus`                                                                       | 手のモデルの状態が変わるたび                                                                                       |
+| `host.status`       | `status: HostStatus`                                                                               | acs-host とのつながり・リリースの確認・更新の進み具合(更新中は 1 秒ごとに読み直す)・音量・再起動の予定が変わるたび |
 
 ```ts
 type ServerEvent =
@@ -404,7 +486,8 @@ type ServerEvent =
   | { type: "members.changed"; members: MemberView[] }
   | { type: "faces.changed" }
   | { type: "vision.models" | "vision.handModels"; status: VisionModelsStatus }
-  | { type: "upstream.status"; status: UpstreamStatus };
+  | { type: "upstream.status"; status: UpstreamStatus }
+  | { type: "host.status"; status: HostStatus };
 ```
 
 サーバーの中では、各モジュールがプロセス内のイベントバスに出したイベントを realtime モジュールが受け、`ServerEvent` に直して配る(→ [サーバーのモジュール](../server/modules.md))。イベントバスの `monitor.sampled` は WebSocket では `monitor.sample` という名前になる。
@@ -478,7 +561,12 @@ if (res.ok) {
 | `DELETE /api/faces/:memberId`                           | 同上                                                        | メンバーの操作の画面で顔のデータを消したとき                               |
 | `POST /api/members/:id/merge`                           | 同上                                                        | メンバーの操作の画面で上流のメンバーにまとめたとき                         |
 | `POST /api/attendance/:memberId`                        | `apps/kiosk/src/pages/KioskPage.tsx`                        | 本人確認の画面かメンバーの操作の画面で状態を選んだとき(ボタンまたは手の形) |
-| `GET /api/about`                                        | `apps/kiosk/src/features/settings/AboutPanel.tsx`           | 設定の「キオスク本体」を開いたとき                                         |
+| `GET /api/about`                                        | `apps/kiosk/src/features/settings/AboutPanel.tsx`           | 設定の「更新」を開いたとき                                                 |
+| `GET /api/health`                                       | `apps/kiosk/src/shared/VersionWatcher.tsx`                  | WebSocket がつながるたび(バージョンが変わっていたら読み込み直す)           |
+| `GET /api/host`                                         | `apps/kiosk/src/features/host/useHostStatus.ts`             | 設定の「キオスク本体」「更新」を開いたときと、WebSocket がつながるたび     |
+| `POST /api/host/check`、`POST /api/host/update`         | `apps/kiosk/src/features/host/UpdatePanel.tsx`              | 設定の「更新」で「今すぐ確かめる」「X に更新する」を押したとき             |
+| `POST /api/host/reboot`、`POST /api/host/poweroff`      | `apps/kiosk/src/features/host/PowerPanel.tsx`               | 設定の「キオスク本体」で「再起動する」「電源を切る」を押して確かめたとき   |
+| `GET /api/host/logs/:source`                            | `apps/kiosk/src/features/host/LogsPanel.tsx`                | 設定の「キオスク本体」のログで出どころを押したとき                         |
 | `GET /api/upstream`                                     | `apps/kiosk/src/features/upstream/useUpstreamStatus.ts`     | 待ち受けと設定の「上流 API」を開いたときと、WebSocket がつながるたび       |
 | `POST /api/upstream/sync`、`POST /api/upstream/retry`   | `apps/kiosk/src/features/upstream/UpstreamPanel.tsx`        | 設定の「上流 API」で「今すぐ取り込む」「止めた送信を送り直す」を押したとき |
 | `GET /api/vision/models`、`GET /api/vision/hand-models` | `apps/kiosk/src/features/vision/VisionProvider.tsx`         | WebSocket がつながるたび                                                   |
@@ -486,7 +574,7 @@ if (res.ok) {
 | `GET /api/tts/speakers`                                 | `apps/kiosk/src/features/settings/fields/SpeakerSelect.tsx` | 設定画面に「声」の欄を出したとき                                           |
 | `POST /api/tts/speak`                                   | `apps/kiosk/src/features/sound/speech.ts`                   | 状態を変えたときと、設定画面の試し聞き                                     |
 
-`GET /api/health` と `GET /api/settings/revisions` は、今のキオスクからは呼んでいない。
+`GET /api/settings/revisions` は、今のキオスクからは呼んでいない。
 
 ### イベントの受け取りと再接続
 

@@ -11,6 +11,7 @@ import { EventBus } from "./lib/event-bus";
 import { kioskStatic } from "./lib/kiosk-static";
 import { createAttendanceModule } from "./modules/attendance";
 import { createFaceModule } from "./modules/face";
+import { createHostModule } from "./modules/host";
 import { createMembersModule } from "./modules/members";
 import { createMonitorModule } from "./modules/monitor";
 import { createRealtimeModule } from "./modules/realtime";
@@ -40,8 +41,12 @@ const handModels = createHandModelsModule({ settings, bus, dir: env.MODELS_DIR }
 handModels.start();
 const tts = createTtsModule({ settings, bus, baseUrl: env.VOICEVOX_URL });
 
-// 設定の「キオスク本体」に出す情報。作者・ライセンス・リポジトリはルートの package.json に 1 か所だけ書く
 const version = env.APP_VERSION === "dev" ? rootPackage.version : env.APP_VERSION;
+// キオスク本体の操作(更新・再起動・音量・ログ)。本番機の acs-host に頼む
+const host = createHostModule({ settings, bus, version, agentDir: env.HOST_AGENT_DIR });
+host.start();
+
+// 設定の「更新」に出す情報。作者・ライセンス・リポジトリはルートの package.json に 1 か所だけ書く
 const about: AboutResponse = {
   name: rootPackage.name,
   description: rootPackage.description,
@@ -66,6 +71,7 @@ const app = createApp({
   tts,
   realtime,
   upstream,
+  host,
   upgradeWebSocket,
 });
 

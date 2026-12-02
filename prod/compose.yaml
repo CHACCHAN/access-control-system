@@ -2,7 +2,8 @@
 #
 #   cd prod && docker compose up -d
 #
-# 更新: 下の app の image のタグを新しいバージョンに書き換えて、docker compose pull && docker compose up -d。
+# 更新: 設定 › 更新 の「更新する」で、本番機の acs-host が行う(.env の ACS_VERSION を書き換えて pull・up -d)。
+# 手で行うときも、このファイルではなく .env の ACS_VERSION を書き換える(docs/system/production.md の「更新」)。
 # postgres と voicevox のイメージのバージョンは .devcontainer/compose.yaml と揃えること。
 # データはすべて prod/data/ に bind する(名前付きボリュームは使わない。git 管理外)。
 name: acs
@@ -16,7 +17,8 @@ x-logging: &logging
 
 services:
   app:
-    image: ghcr.io/chacchan/access-control-system:latest
+    # タグは .env の ACS_VERSION(なければ latest)。acs-host はこのイメージ名のまま、タグだけを替える
+    image: ghcr.io/chacchan/access-control-system:${ACS_VERSION:-latest}
     # ステータス行にホストの IP と通信量を出すため、ホストのネットワークで動かす。
     # このとき ports は効かないので、app 自身が 127.0.0.1 でだけ待ち受ける(イメージの既定の HOST)。
     # 設定画面に認証がないので、HOST を 0.0.0.0 にして LAN に出さないこと
@@ -29,9 +31,14 @@ services:
       DATABASE_URL: postgresql://acs:${POSTGRES_PASSWORD:?prod/.env に POSTGRES_PASSWORD を書いてください}@127.0.0.1:5432/acs
       VOICEVOX_URL: http://127.0.0.1:50021
       TZ: ${TZ:-Asia/Tokyo}
+      # 本体の操作(更新・再起動・音量・ログ)を acs-host に頼むフォルダ(docs/system/host-agent.md)
+      HOST_AGENT_DIR: /host
     volumes:
       # 顔認識と手の検出のモデル(初回起動時に取得する)。uid 1000 が書けるようにしておく
       - ./data/models:/data/models
+      # acs-host への依頼を置くフォルダ(uid 1000 が書ける)と、その返事(root だけが書く。読み取り専用で渡す)
+      - ./data/host/requests:/host/requests
+      - ./data/host/state:/host/state:ro
     depends_on:
       postgres:
         condition: service_healthy

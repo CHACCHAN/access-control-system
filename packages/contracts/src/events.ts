@@ -1,3 +1,4 @@
+import type { HostStatus } from "./host";
 import type { MemberView } from "./members";
 import type { MonitorSample } from "./monitor";
 import type { SettingKey, SettingsSnapshot } from "./settings";
@@ -32,4 +33,9 @@ export type ServerEvent =
       /** 上流 API との取り込み・送信・通知の状態が変わった */
       type: "upstream.status";
       status: UpstreamStatus;
+    }
+  | {
+      /** キオスク本体の操作(更新・音量・再起動など)の状態が変わった */
+      type: "host.status";
+      status: HostStatus;
     };

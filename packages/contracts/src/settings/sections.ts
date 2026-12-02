@@ -1060,17 +1060,79 @@ export const settingsSections = {
   ),
 
   system: defineSection(
-    { title: "システム", description: "キオスク本体の動作" },
     {
+      title: "システム",
+      description:
+        "キオスク本体の音量・再起動・ログ。本番機に入れた acs-host を通して操作する(開発環境では効かない)",
+    },
+    {
+      volume: z.number().int().min(0).max(100).default(70).meta({
+        title: "本体の音量",
+        description:
+          "スピーカーから出る音全体の大きさ。保存するとすぐに変わる。効果音と読み上げの音量は、この中での大きさになる",
+        unit: "%",
+        ui: "slider",
+        step: 5,
+      }),
       rebootEnabled: z.boolean().default(false).meta({
         title: "毎日決まった時刻に再起動する",
-        description: "未実装。本番機の電源の操作を作るまで効かない",
+        description: "本体ごと再起動する。更新している間は再起動しない",
       }),
       rebootTime: z
         .string()
         .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "HH:MM の形式で入力してください")
         .default("04:00")
         .meta({ title: "再起動する時刻", ui: "time" }),
+      logLines: z.number().int().min(50).max(5000).default(500).meta({
+        title: "ログを読む行数",
+        description: "ログの欄で、新しいほうからこの行数だけ読む",
+        unit: "行",
+        step: 50,
+      }),
+      hostTimeoutSeconds: z.number().int().min(3).max(120).default(20).meta({
+        title: "本体の返事を待つ時間",
+        description:
+          "音量・ログ・再起動などを頼んでから、acs-host の返事をこの時間まで待つ。過ぎたら「本体が応答しません」にする",
+        unit: "秒",
+      }),
+    },
+  ),
+
+  update: defineSection(
+    {
+      title: "更新",
+      description:
+        "GitHub のリリースに今より新しいバージョンが出たら、設定画面から更新できるようにする",
+    },
+    {
+      repository: z
+        .string()
+        .trim()
+        .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "持ち主/名前 の形式で入力してください")
+        .default("CHACCHAN/access-control-system")
+        .meta({
+          title: "リポジトリ",
+          description:
+            "GitHub のリポジトリ(持ち主/名前)。ここのリリースのバージョンを今のバージョンと比べる。入れ替えるイメージは本番機の compose.yaml で決まっていて、ここでは変わらない",
+        }),
+      checkHours: z.number().int().min(1).max(168).default(6).meta({
+        title: "新しいバージョンを確かめる間隔",
+        description: "GitHub に問い合わせる間隔。設定画面の「今すぐ確かめる」でも確かめられる",
+        unit: "時間",
+      }),
+      prereleases: z.boolean().default(false).meta({
+        title: "プレリリースも更新の対象にする",
+        description: "切っているときは、正式なリリースだけを比べる",
+      }),
+      apiUrl: z.string().trim().default("https://api.github.com").meta({
+        title: "GitHub API の URL",
+        description: "リリースの一覧を取る API の場所。ふつうは変えない",
+        ui: "url",
+      }),
+      timeoutSeconds: z.number().int().min(3).max(120).default(15).meta({
+        title: "GitHub の応答を待つ時間",
+        unit: "秒",
+      }),
     },
   ),
 };

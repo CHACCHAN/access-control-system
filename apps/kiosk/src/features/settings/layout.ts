@@ -27,8 +27,8 @@ export interface LayoutPage {
   title: string;
   description?: string;
   groups: LayoutGroup[];
-  /** 項目の上に出す、いまの様子の欄 */
-  panel?: "upstream" | "about";
+  /** 項目の上(top)と下(bottom)に出す、いまの様子や操作の欄 */
+  panels?: { top?: "upstream" | "update" | "power"; bottom?: "about" | "logs" };
 }
 
 export interface LayoutCategory {
@@ -435,7 +435,7 @@ export const settingsLayout: LayoutCategory[] = [
             enabledBy: "upstream.enabled",
           },
         ],
-        { panel: "upstream" },
+        { panels: { top: "upstream" } },
       ),
       fromSection("camera", [{ keys: ["camera.resolution"], advanced: ["camera.retrySeconds"] }]),
       fromSection("vision", [
@@ -456,21 +456,35 @@ export const settingsLayout: LayoutCategory[] = [
         id: "machine",
         title: "キオスク本体",
         description:
-          "キオスク本体の状態を画面の下に出すかどうかと、毎日の再起動。このソフトウェアの情報も下に出す",
+          "再起動・電源オフ・音量・ログと、本体の状態を画面の下に出すかどうか。本体の操作は本番機の acs-host が行う",
         groups: [
+          { title: "音量", keys: ["system.volume"] },
+          {
+            title: "毎日の再起動",
+            keys: ["system.rebootEnabled", "system.rebootTime"],
+            enabledBy: "system.rebootEnabled",
+          },
           {
             title: "状態の表示",
             keys: ["monitor.showOnKiosk", "monitor.hiddenInterfaces"],
             advanced: ["monitor.intervalSeconds", "monitor.upstreamCheckSeconds"],
           },
+          { title: "ログの読み方", keys: ["system.logLines"] },
+          { title: "本体とのやり取り", keys: [], advanced: ["system.hostTimeoutSeconds"] },
+        ],
+        panels: { top: "power", bottom: "logs" },
+      },
+      fromSection(
+        "update",
+        [
           {
-            title: "再起動",
-            keys: ["system.rebootEnabled", "system.rebootTime"],
-            enabledBy: "system.rebootEnabled",
+            title: "新しいバージョンの確かめ方",
+            keys: ["update.repository", "update.checkHours", "update.prereleases"],
+            advanced: ["update.apiUrl", "update.timeoutSeconds"],
           },
         ],
-        panel: "about",
-      },
+        { panels: { top: "update", bottom: "about" } },
+      ),
     ],
   },
 ];

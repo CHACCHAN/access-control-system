@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# acs-host: app(コンテナ)から頼まれたキオスク本体の操作を、root で行う。
+#
+# 置き場所は /usr/local/libexec/acs-host(root 所有、755)。共有のフォルダには置かないこと。
+# コンテナから書き換えられる場所に置くと、root で何でも動かせてしまう。
+#
+# acs-host.path が依頼のフォルダを見張り、ファイルが置かれると acs-host.service が `acs-host process` を動かす。
+# 更新だけは時間がかかり、途中で app のコンテナが入れ替わるので、systemd-run で別のユニット(acs-update)にする。
+#
+# 依頼: requests/<id>.<操作>[.<引数>] という空のファイル。名前だけを読み、中身は読まない。
+#   ping                    acs-host が動いているかの確認(音量も読む)
+#   volume.<0〜100>         本体の音量を変える
+#   logs.<出どころ>.<行数>  ログを集めて state/logs/<出どころ>.log に書く
+#   update.<バージョン>     そのバージョンのイメージに入れ替える
+#   reboot / poweroff       再起動・電源オフ
+# 返事: state/ に書く(コンテナには読み取り専用で渡す)。
+#   results/<id>.json         依頼ごとの返事 {"id","ok","code","at", ...}
+#   agent.json                acs-host が最後に動いた時刻
+#   volume.json               最後に読んだ音量
+#   logs/<出どころ>.log       集めたログ
+#   update.json・update.log   更新の進み具合と、その記録
+# 詳しくは docs/system/host-agent.md。
+set -uo pipefail
+umask 022
+
+# 本番機ごとの設定。ここで読むので、systemd-run で別のユニットにしても同じ値になる
+ACS_HOST_CONF=${ACS_HOST_CONF:-/etc/acs/host.env}
+if [[ -r $ACS_HOST_CONF ]]; then
+  # shellcheck source=/dev/null
+  . "$ACS_HOST_CONF"
+fi
+
+ACS_DIR=${ACS_DIR:-/opt/acs/prod}
+ACS_HOST_DIR=${ACS_HOST_DIR:-$ACS_DIR/data/host}
+KIOSK_USER=${KIOSK_USER:-kiosk}
+KIOSK_LOG_DIR=${KIOSK_LOG_DIR:-}
+ACS_SERVICE=${ACS_SERVICE:-app}
+ACS_DB_USER=${ACS_DB_USER:-acs}
+ACS_DB_NAME=${ACS_DB_NAME:-acs}
+ACS_HEALTH_URL=${ACS_HEALTH_URL:-http://127.0.0.1:3000/api/health}
+ACS_UPDATE_WAIT_SECONDS=${ACS_UPDATE_WAIT_SECONDS:-600}
+ACS_UPDATE_POLL_SECONDS=${ACS_UPDATE_POLL_SECONDS:-5}
+ACS_POWER_DELAY_SECONDS=${ACS_POWER_DELAY_SECONDS:-3}
+
+REQUESTS=$ACS_HOST_DIR/requests
+STATE=$ACS_HOST_DIR/state
+SELF=$(readlink -f "$0")
+
+# 依頼の名前。id は app が時刻と乱数から作る(例: m4x2k1-9fz0q3)
+REQUEST_RE='^([0-9a-z]{1,20}-[0-9a-z]{1,20})\.([a-z]{1,12})(\.([0-9A-Za-z.+-]{1,64}))?$'
+# バージョン(先頭の v は外す)。リリースのタグとイメージのタグの形
+VERSION_RE='^v?([0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$'
+LOG_RE='^(app|postgres|voicevox|kiosk|chromium|sway|system)\.([1-9][0-9]{0,3})$'
+
+now() { date -Is; }
+log() { printf '%s\n' "$*" >&2; }
+
+# JSON の文字列か null。検証した値と決まった文字列だけを渡す(エスケープの要る文字は入らない)
+jstr() {
+  if [[ -n ${1-} ]]; then printf '"%s"' "$1"; else printf 'null'; fi
+}
+
+# 一時ファイルに書いてから置き換える(書きかけを読ませない。置き換えはリンクをたどらない)
+put() {
+  local path=$1 tmp
+  tmp=$(mktemp "$STATE/.put.XXXXXX") || return 1
+  if printf '%s\n' "$2" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$path"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# 依頼への返事: reply <id> <true|false> <code> [JSON に足すメンバー]
+reply() {
+  put "$STATE/results/$1.json" "{\"id\":\"$1\",\"ok\":$2,\"code\":\"$3\",\"at\":\"$(now)\"${4:+,$4}}"
+}
+
+compose() { docker compose --project-directory "$ACS_DIR" "$@"; }
+
+# キオスク用のユーザーとして動かす(PipeWire はそのユーザーのセッションにある)
+as_kiosk() {
+  local uid
+  uid=$(id -u "$KIOSK_USER" 2>/dev/null) || return 1
+  runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" "$@"
+}
+
+kiosk_log_dir() {
+  if [[ -n $KIOSK_LOG_DIR ]]; then
+    printf '%s' "$KIOSK_LOG_DIR"
+  else
+    printf '%s/.local/state/acs' "$(getent passwd "$KIOSK_USER" | cut -d: -f6)"
+  fi
+}
+
+updating() { systemctl is-active --quiet acs-update.service; }
+
+# 今の音量(0〜100)。wpctl は「Volume: 0.55」か「Volume: 0.55 [MUTED]」を返す
+read_volume() {
+  local out
+  out=$(as_kiosk wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || return 1
+  [[ $out =~ Volume:\ ([0-9]+)\.([0-9]+) ]] || return 1
+  local whole=${BASH_REMATCH[1]} frac=${BASH_REMATCH[2]}00
+  printf '%d' $((10#$whole * 100 + 10#${frac:0:2}))
+}
+
+save_volume() { put "$STATE/volume.json" "{\"percent\":$1,\"at\":\"$(now)\"}"; }
+
+do_ping() {
+  local volume
+  if volume=$(read_volume); then
+    save_volume "$volume"
+    reply "$1" true done "\"volume\":$volume"
+  else
+    reply "$1" true done
+  fi
+}
+
+do_volume() {
+  local id=$1 percent=$2 volume
+  if [[ ! $percent =~ ^(100|[1-9]?[0-9])$ ]]; then
+    reply "$id" false invalid
+    return
+  fi
+  if as_kiosk wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ "$percent%" &&
+    as_kiosk wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 &&
+    volume=$(read_volume); then
+    save_volume "$volume"
+    reply "$id" true done "\"volume\":$volume"
+  else
+    reply "$id" false no-audio
+  fi
+}
+
+collect_log() {
+  case $1 in
+    app | postgres | voicevox) compose logs --no-color --timestamps --tail "$2" "$1" 2>&1 ;;
+    # キオスク用のユーザーの権限で読む(リンクを置かれても、そのユーザーが読めないものは読まない)
+    kiosk | chromium | sway) as_kiosk tail -n "$2" -- "$(kiosk_log_dir)/$1.log" 2>&1 ;;
+    system) journalctl -b --no-pager -o short-iso -n "$2" 2>&1 ;;
+  esac
+}
+
+do_logs() {
+  local id=$1 tmp
+  if [[ ! $2 =~ $LOG_RE ]]; then
+    reply "$id" false invalid
+    return
+  fi
+  local source=${BASH_REMATCH[1]} lines=${BASH_REMATCH[2]}
+  tmp=$(mktemp "$STATE/.put.XXXXXX") || {
+    reply "$id" false failed
+    return
+  }
+  collect_log "$source" "$lines" | tail -n "$lines" | head -c 4000000 >"$tmp"
+  if chmod 644 "$tmp" && mv -f "$tmp" "$STATE/logs/$source.log"; then
+    reply "$id" true done
+  else
+    rm -f "$tmp"
+    reply "$id" false failed
+  fi
+}
+
+do_power() {
+  local id=$1 action=$2
+  if updating; then
+    reply "$id" false busy
+    return
+  fi
+  # 返事を読んだ画面が「まもなく…」と出せるよう、少し待ってから行う
+  if systemd-run --quiet --collect --unit="acs-$action-$id" \
+    --on-active="${ACS_POWER_DELAY_SECONDS}s" systemctl "$action"; then
+    reply "$id" true done
+  else
+    reply "$id" false failed
+  fi
+}
+
+# 今動いている app のバージョン(/api/health)。応答しなければ unknown
+current_version() {
+  local body
+  body=$(curl -fsS --max-time 5 "$ACS_HEALTH_URL" 2>/dev/null) || {
+    printf 'unknown'
+    return
+  }
+  if [[ $body =~ \"version\":\"([0-9A-Za-z.+-]{1,64})\" ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf 'unknown'
+  fi
+}
+
+do_update() {
+  local id=$1
+  if [[ ! $2 =~ $VERSION_RE ]]; then
+    reply "$id" false invalid
+    return
+  fi
+  local version=${BASH_REMATCH[1]}
+  if updating; then
+    reply "$id" false busy
+    return
+  fi
+  if systemd-run --quiet --collect --unit=acs-update \
+    --setenv=ACS_HOST_CONF="$ACS_HOST_CONF" "$SELF" run-update "$version"; then
+    reply "$id" true started
+  else
+    reply "$id" false failed
+  fi
+}
+
+handle() {
+  local name=$1
+  if [[ ! $name =~ $REQUEST_RE ]]; then
+    log "読めない名前の依頼を捨てました"
+    return
+  fi
+  local id=${BASH_REMATCH[1]} action=${BASH_REMATCH[2]} arg=${BASH_REMATCH[4]}
+  log "依頼: $action${arg:+ $arg}"
+  case $action in
+    ping) do_ping "$id" ;;
+    volume) do_volume "$id" "$arg" ;;
+    logs) do_logs "$id" "$arg" ;;
+    update) do_update "$id" "$arg" ;;
+    reboot | poweroff)
+      if [[ -n $arg ]]; then reply "$id" false invalid; else do_power "$id" "$action"; fi
+      ;;
+    *) reply "$id" false invalid ;;
+  esac
+}
+
+process() {
+  mkdir -p "$STATE/results" "$STATE/logs" || exit 1
+  put "$STATE/agent.json" "{\"protocol\":1,\"at\":\"$(now)\"}"
+  find "$STATE/results" -maxdepth 1 -type f -mmin +60 -delete 2>/dev/null
+  # ふつうのファイルでないもの(ディレクトリ・リンクなど)は依頼ではないので消す
+  find "$REQUESTS" -mindepth 1 -maxdepth 1 ! -type f -exec rm -rf -- {} + 2>/dev/null
+  local count=0 path
+  while IFS= read -r -d '' path; do
+    # 先に消す(うまくいかなくても、同じ依頼を何度も繰り返さない)
+    rm -f -- "$path"
+    handle "${path##*/}"
+    count=$((count + 1))
+    # 残りは、このユニットが終わったあと acs-host.path がもう一度動かす
+    ((count >= 50)) && break
+  done < <(find "$REQUESTS" -mindepth 1 -maxdepth 1 -type f -print0 2>/dev/null | sort -z)
+  return 0
+}
+
+# ---- 更新(acs-update ユニットの中で動く) ----
+
+update_state() {
+  local finished=null
+  [[ $1 != running ]] && finished="\"$(now)\""
+  put "$STATE/update.json" "{\"state\":\"$1\",\"step\":\"$2\",\"from\":\"$UPDATE_FROM\",\"to\":\"$UPDATE_TO\",\"startedAt\":\"$UPDATE_STARTED\",\"finishedAt\":$finished,\"reason\":$(jstr "${3-}"),\"backup\":$(jstr "$UPDATE_BACKUP")}"
+  echo "$(now) [$1] $2${3:+ ($3)}"
+}
+
+set_env_version() {
+  local env=$ACS_DIR/.env
+  if grep -q '^ACS_VERSION=' "$env"; then
+    sed -i "s/^ACS_VERSION=.*/ACS_VERSION=$1/" "$env"
+  else
+    printf '\nACS_VERSION=%s\n' "$1" >>"$env"
+  fi
+}
+
+# app が応答するまで待つ。バージョンを渡したら、そのバージョンが応答するまで待つ
+wait_health() {
+  local expected=${1-} deadline=$((SECONDS + ACS_UPDATE_WAIT_SECONDS)) version
+  while ((SECONDS < deadline)); do
+    version=$(current_version)
+    if [[ -n $expected && $version == "$expected" ]] || [[ -z $expected && $version != unknown ]]; then
+      echo "$(now) $version が応答しました"
+      return 0
+    fi
+    sleep "$ACS_UPDATE_POLL_SECONDS"
+  done
+  echo "$(now) ${ACS_UPDATE_WAIT_SECONDS} 秒待っても応答しません(今: $version)"
+  return 1
+}
+
+rollback() {
+  local reason=$1
+  update_state running rollback "$reason"
+  if cp -p "$ACS_DIR/.env.before-update" "$ACS_DIR/.env" &&
+    compose up -d "$ACS_SERVICE" && wait_health ""; then
+    update_state rolledBack rollback "$reason"
+  else
+    update_state failed rollback rollback-failed
+  fi
+}
+
+run_update() {
+  if [[ ! ${1-} =~ $VERSION_RE ]]; then
+    echo "バージョンの形が違います" >&2
+    exit 2
+  fi
+  UPDATE_TO=${BASH_REMATCH[1]}
+  UPDATE_FROM=$(current_version)
+  UPDATE_STARTED=$(now)
+  UPDATE_BACKUP=""
+  mkdir -p "$STATE" || exit 1
+  exec >"$STATE/update.log" 2>&1
+  echo "$(now) $UPDATE_FROM から $UPDATE_TO に更新します"
+
+  # 1. DB を退避する(うまくいかなければ何も変えずにやめる)
+  update_state running backup
+  local backup
+  backup="backups/acs-before-$UPDATE_TO-$(date +%Y%m%d-%H%M%S).sql.gz"
+  mkdir -p "$ACS_DIR/backups"
+  if ! compose exec -T postgres pg_dump -U "$ACS_DB_USER" "$ACS_DB_NAME" | gzip >"$ACS_DIR/$backup"; then
+    rm -f "$ACS_DIR/$backup"
+    update_state failed backup backup-failed
+    return 1
+  fi
+  chmod 600 "$ACS_DIR/$backup"
+  UPDATE_BACKUP=$backup
+  echo "$(now) DB を $backup に退避しました"
+
+  # 2. .env の ACS_VERSION を書き換えて、新しいイメージを取る(取れなければ .env を戻してやめる)
+  update_state running pull
+  if ! cp -p "$ACS_DIR/.env" "$ACS_DIR/.env.before-update"; then
+    update_state failed pull pull-failed
+    return 1
+  fi
+  set_env_version "$UPDATE_TO"
+  if ! compose pull "$ACS_SERVICE"; then
+    cp -p "$ACS_DIR/.env.before-update" "$ACS_DIR/.env"
+    update_state failed pull pull-failed
+    return 1
+  fi
+
+  # 3. 入れ替える(マイグレーションは新しい app が起動するときに流れる)
+  update_state running restart
+  if ! compose up -d "$ACS_SERVICE"; then
+    rollback restart-failed
+    return 1
+  fi
+
+  # 4. 新しいバージョンが応答するまで待つ。応答しなければ前のバージョンに戻す
+  update_state running health
+  if ! wait_health "$UPDATE_TO"; then
+    rollback health-timeout
+    return 1
+  fi
+
+  # 使わなくなった(タグの外れた)イメージを片付ける
+  docker image prune -f >/dev/null 2>&1 || true
+  update_state succeeded done
+}
+
+case ${1-} in
+  process) process ;;
+  run-update) run_update "${2-}" ;;
+  *)
+    echo "使い方: acs-host process | acs-host run-update <バージョン>" >&2
+    exit 2
+    ;;
+esac
