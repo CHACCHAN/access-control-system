@@ -7,6 +7,8 @@ const LABELS: Record<HostLogSource, string> = {
   app: "サーバー",
   postgres: "データベース",
   voicevox: "読み上げ",
+  redis: "Redis",
+  llm: "LLM",
   kiosk: "画面の起動",
   chromium: "ブラウザ",
   sway: "Sway",

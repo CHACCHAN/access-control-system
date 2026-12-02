@@ -226,7 +226,7 @@ LIMIT 20;
 
 ## Redis
 
-作り置きのセリフと音声だけに使う(→ [セリフの作り置き](../audio/lines.md) の「置き場所」)。サーバーは env の `REDIS_URL` があれば Bun の `RedisClient` でつなぎ、なければ app のメモリに置く。開発環境では compose の `redis:8.12.0`(データは `.devcontainer/data/redis`)、本番では `prod/compose.yaml` の `redis`(データは `prod/data/redis`、`127.0.0.1:6379`)を使う。
+作り置きのセリフと音声だけに使う(→ [セリフの作り置き](../audio/lines.md) の「置き場所」)。サーバーは env の `REDIS_URL` があれば Bun の `RedisClient` でつなぎ、なければ app のメモリに置く。開発環境では compose の `redis:8.12.0`(データは `.devcontainer/data/redis`)、本番では `prod/compose.yaml` の `redis`(データは本番機の `/srv/acs/shared/data/redis`、`127.0.0.1:6379`)を使う。
 
 | キー                                     | 型       | 中身                                                                 |
 | ---------------------------------------- | -------- | -------------------------------------------------------------------- |

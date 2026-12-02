@@ -92,7 +92,7 @@ flowchart LR
 モデルの置き場所は環境変数 `MODELS_DIR`(`apps/server/src/lib/env.ts`、既定値 `data/models`。サーバーの作業ディレクトリからの相対パス)で決める。顔の 3 つと手の 2 つは同じディレクトリに置く。
 
 - 開発環境では `.devcontainer/compose.yaml` が `/access-control-system/.devcontainer/data/models` を指定している。プロジェクト内への bind mount で git の対象外。ディレクトリは `.devcontainer/postCreateCommand.sh` が作る。
-- 本番では `prod/compose.yaml` がホストの `prod/data/models` をコンテナの `/data/models` に bind する(イメージの `MODELS_DIR` の既定)。app は uid 1000 で動くので、そのディレクトリは uid 1000 が書けるようにしておく。書けないと app は起動の時点で理由を出して止まる(`prod/entrypoint.sh`。→ [本番機の導入と運用](../system/production.md))。コンテナを作り直しても(更新しても)モデルは取り直さない。
+- 本番では `prod/compose.yaml` がホストの `/srv/acs/shared/data/models` をコンテナの `/data/models` に bind する(イメージの `MODELS_DIR` の既定)。app は uid 1000 で動くので、そのディレクトリは uid 1000 が書けるようにしておく。書けないと app は起動の時点で理由を出して止まる(`prod/entrypoint.sh`。→ [本番機の導入と運用](../system/production.md))。コンテナを作り直しても(更新しても)モデルは取り直さない。
 - 作業中のファイルとして、顔は `.download.zip`(取得したアーカイブ)、顔と手の両方で `<ファイル名>.part`(書きかけ)を同じディレクトリに作る。どちらも終われば消える。
 
 ### 顔のモデル(`service.ts`)

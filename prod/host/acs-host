@@ -3,6 +3,8 @@
 #
 # 置き場所は /usr/local/libexec/acs-host(root 所有、755)。共有のフォルダには置かないこと。
 # コンテナから書き換えられる場所に置くと、root で何でも動かせてしまう。
+# 更新のたびに、新しい版の host/install がこのファイルも入れ替える(一時ファイルに書いてから置き換えるので、
+# 動いている acs-host は前の中身のまま最後まで動く)。
 #
 # acs-host.path が依頼のフォルダを見張り、ファイルが置かれると acs-host.service が `acs-host process` を動かす。
 # 更新だけは時間がかかり、途中で app のコンテナが入れ替わるので、systemd-run で別のユニット(acs-update)にする。
@@ -11,7 +13,7 @@
 #   ping                    acs-host が動いているかの確認(音量も読む)
 #   volume.<0〜100>         本体の音量を変える
 #   logs.<出どころ>.<行数>  ログを集めて state/logs/<出どころ>.log に書く
-#   update.<バージョン>     そのバージョンのイメージに入れ替える
+#   update.<バージョン>     その版のリリースに入れ替える
 #   reboot / poweroff       再起動・電源オフ
 # 返事: state/ に書く(コンテナには読み取り専用で渡す)。
 #   results/<id>.json         依頼ごとの返事 {"id","ok","code","at", ...}
@@ -19,6 +21,11 @@
 #   volume.json               最後に読んだ音量
 #   logs/<出どころ>.log       集めたログ
 #   update.json・update.log   更新の進み具合と、その記録
+#
+# 置き場所(ACS_ROOT、初期値 /srv/acs):
+#   releases/<版>/   リリースのタグ v<版> の prod/ の中身と release.env(ACS_VERSION=<版>)
+#   current          動かしている版の releases/<版> へのリンク
+#   shared/          版をまたいで使うもの(.env・data/・backups/)。compose はここを project directory にして動かす
 # 詳しくは docs/system/host-agent.md。
 set -uo pipefail
 umask 022
@@ -30,17 +37,21 @@ if [[ -r $ACS_HOST_CONF ]]; then
   . "$ACS_HOST_CONF"
 fi
 
-ACS_DIR=${ACS_DIR:-/opt/acs/prod}
-ACS_HOST_DIR=${ACS_HOST_DIR:-$ACS_DIR/data/host}
+ACS_ROOT=${ACS_ROOT:-/srv/acs}
+ACS_SHARED=$ACS_ROOT/shared
+ACS_RELEASES=$ACS_ROOT/releases
+ACS_CURRENT=$ACS_ROOT/current
+ACS_REPO_DIR=${ACS_REPO_DIR:-/opt/acs}
+ACS_HOST_DIR=${ACS_HOST_DIR:-$ACS_SHARED/data/host}
+ACS_KEEP_RELEASES=${ACS_KEEP_RELEASES:-3}
 KIOSK_USER=${KIOSK_USER:-kiosk}
 KIOSK_LOG_DIR=${KIOSK_LOG_DIR:-}
-ACS_SERVICE=${ACS_SERVICE:-app}
 ACS_DB_USER=${ACS_DB_USER:-acs}
 ACS_DB_NAME=${ACS_DB_NAME:-acs}
 ACS_HEALTH_URL=${ACS_HEALTH_URL:-http://127.0.0.1:3000/api/health}
-ACS_UPDATE_WAIT_SECONDS=${ACS_UPDATE_WAIT_SECONDS:-600}
-ACS_UPDATE_POLL_SECONDS=${ACS_UPDATE_POLL_SECONDS:-5}
 ACS_POWER_DELAY_SECONDS=${ACS_POWER_DELAY_SECONDS:-3}
+# install(リリースごとのスクリプト)にも渡す
+export ACS_HOST_CONF ACS_ROOT ACS_HOST_DIR
 
 REQUESTS=$ACS_HOST_DIR/requests
 STATE=$ACS_HOST_DIR/state
@@ -50,7 +61,9 @@ SELF=$(readlink -f "$0")
 REQUEST_RE='^([0-9a-z]{1,20}-[0-9a-z]{1,20})\.([a-z]{1,12})(\.([0-9A-Za-z.+-]{1,64}))?$'
 # バージョン(先頭の v は外す)。リリースのタグとイメージのタグの形
 VERSION_RE='^v?([0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$'
-LOG_RE='^(app|postgres|voicevox|kiosk|chromium|sway|system)\.([1-9][0-9]{0,3})$'
+LOG_RE='^(app|postgres|voicevox|redis|llm|kiosk|chromium|sway|system)\.([1-9][0-9]{0,3})$'
+# install が「入れたが、画面まわりは再起動で反映する」と返すときの終了コード
+REBOOT_REQUIRED=10
 
 now() { date -Is; }
 log() { printf '%s\n' "$*" >&2; }
@@ -76,13 +89,39 @@ reply() {
   put "$STATE/results/$1.json" "{\"id\":\"$1\",\"ok\":$2,\"code\":\"$3\",\"at\":\"$(now)\"${4:+,$4}}"
 }
 
-compose() { docker compose --project-directory "$ACS_DIR" "$@"; }
+# 版のディレクトリの compose。データと .env は shared/、compose.yaml と ACS_VERSION は版のディレクトリから
+compose_in() {
+  local release=$1
+  shift
+  docker compose --project-directory "$ACS_SHARED" --env-file "$ACS_SHARED/.env" \
+    --env-file "$release/release.env" -f "$release/compose.yaml" "$@"
+}
+compose() { compose_in "$ACS_CURRENT" "$@"; }
+
+# 動かしている版(current のリンクの先の名前)。なければ空
+current_release() {
+  local target
+  target=$(readlink "$ACS_CURRENT" 2>/dev/null) || return 0
+  target=${target##*/}
+  [[ $target =~ $VERSION_RE ]] && printf '%s' "$target"
+}
 
 # キオスク用のユーザーとして動かす(PipeWire はそのユーザーのセッションにある)
 as_kiosk() {
   local uid
   uid=$(id -u "$KIOSK_USER" 2>/dev/null) || return 1
   runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" "$@"
+}
+
+# リポジトリの持ち主として動かす(root で他人の .git/config を読まない)
+as_repo_owner() {
+  local owner
+  owner=$(stat -c %U "$ACS_REPO_DIR") || return 1
+  if [[ $owner == root ]]; then
+    "$@"
+  else
+    runuser -u "$owner" -- "$@"
+  fi
 }
 
 kiosk_log_dir() {
@@ -134,7 +173,7 @@ do_volume() {
 
 collect_log() {
   case $1 in
-    app | postgres | voicevox) compose logs --no-color --timestamps --tail "$2" "$1" 2>&1 ;;
+    app | postgres | voicevox | redis | llm) compose logs --no-color --timestamps --tail "$2" "$1" 2>&1 ;;
     # キオスク用のユーザーの権限で読む(リンクを置かれても、そのユーザーが読めないものは読まない)
     kiosk | chromium | sway) as_kiosk tail -n "$2" -- "$(kiosk_log_dir)/$1.log" 2>&1 ;;
     system) journalctl -b --no-pager -o short-iso -n "$2" 2>&1 ;;
@@ -231,7 +270,7 @@ handle() {
 
 process() {
   mkdir -p "$STATE/results" "$STATE/logs" || exit 1
-  put "$STATE/agent.json" "{\"protocol\":1,\"at\":\"$(now)\"}"
+  put "$STATE/agent.json" "{\"protocol\":2,\"at\":\"$(now)\"}"
   find "$STATE/results" -maxdepth 1 -type f -mmin +60 -delete 2>/dev/null
   # ふつうのファイルでないもの(ディレクトリ・リンクなど)は依頼ではないので消す
   find "$REQUESTS" -mindepth 1 -maxdepth 1 ! -type f -exec rm -rf -- {} + 2>/dev/null
@@ -247,44 +286,140 @@ process() {
   return 0
 }
 
-# ---- 更新(acs-update ユニットの中で動く) ----
+# ---- リリースを置く(更新と setup から使う) ----
+
+# タグ v<版> の prod/ を releases/<版>/ に置く。リポジトリ(ACS_REPO_DIR)は本番機の側で決め、app からは受け取らない
+fetch_release() {
+  local version=$1 tag=v$1 tmp old
+  if [[ ! -d $ACS_REPO_DIR/.git ]]; then
+    echo "$(now) リポジトリ $ACS_REPO_DIR がありません(/etc/acs/host.env の ACS_REPO_DIR)"
+    return 1
+  fi
+  # 取れなくても、手元にタグがあればそれを使う(つながらないまま止まらないよう、5 分で打ち切る)
+  if ! as_repo_owner timeout 300 git -C "$ACS_REPO_DIR" fetch --quiet --tags --force origin; then
+    echo "$(now) リポジトリのタグを取れませんでした。手元のタグで続けます"
+  fi
+  if ! as_repo_owner git -C "$ACS_REPO_DIR" rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null; then
+    echo "$(now) タグ $tag がリポジトリにありません"
+    return 1
+  fi
+  mkdir -p "$ACS_RELEASES" || return 1
+  tmp=$(mktemp -d "$ACS_RELEASES/.fetch.XXXXXX") || return 1
+  if ! as_repo_owner git -C "$ACS_REPO_DIR" archive --format=tar "$tag" prod |
+    tar -x -C "$tmp" --strip-components=1 --no-same-owner; then
+    echo "$(now) $tag の prod/ を取り出せませんでした"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if [[ ! -f $tmp/compose.yaml || ! -x $tmp/host/install ]]; then
+    echo "$(now) $tag には prod/host/install がありません(この更新の仕組みより前の版です)"
+    rm -rf "$tmp"
+    return 1
+  fi
+  printf 'ACS_VERSION=%s\n' "$version" >"$tmp/release.env"
+  chmod 755 "$tmp"
+  # 同じ版を置き直すときは、入れ替えてから前のものを消す
+  old=""
+  if [[ -e $ACS_RELEASES/$version ]]; then
+    old=$(mktemp -d "$ACS_RELEASES/.old.XXXXXX") && mv "$ACS_RELEASES/$version" "$old/"
+  fi
+  if ! mv "$tmp" "$ACS_RELEASES/$version"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  [[ -n $old ]] && rm -rf "$old"
+  echo "$(now) $tag を $ACS_RELEASES/$version に置きました"
+}
+
+# 版のディレクトリの install を動かす: release_do <版> <prepare|host|up|verify>
+release_do() {
+  local release=$ACS_RELEASES/$1
+  echo "$(now) --- $1: install $2"
+  ACS_RELEASE=$release ACS_VERSION=$1 "$release/host/install" "$2"
+}
+
+# current を付け替える(リンクを作ってから置き換える)
+switch_current() {
+  ln -sfn "releases/$1" "$ACS_ROOT/.current.tmp" && mv -Tf "$ACS_ROOT/.current.tmp" "$ACS_CURRENT"
+}
+
+# 使わなくなった版を片付ける。新しいほうから ACS_KEEP_RELEASES 個と、今の版・前の版は残す。
+# 消した版だけが使っていたイメージも消す
+prune_releases() {
+  local keep=() remove=() version kept=0
+  rm -rf "$ACS_RELEASES"/.fetch.* "$ACS_RELEASES"/.old.* 2>/dev/null
+  while IFS= read -r version; do
+    [[ $version =~ $VERSION_RE ]] || continue
+    if [[ $version == "$UPDATE_TO" || $version == "${UPDATE_FROM_RELEASE-}" ]] || ((kept < ACS_KEEP_RELEASES)); then
+      keep+=("$version")
+      kept=$((kept + 1))
+    else
+      remove+=("$version")
+    fi
+  done < <(ls -1 "$ACS_RELEASES" 2>/dev/null | sort -rV)
+  ((${#remove[@]} == 0)) && return 0
+
+  local images_of_removed images_of_kept
+  images_of_removed=$(for version in "${remove[@]}"; do compose_in "$ACS_RELEASES/$version" config --images 2>/dev/null; done | sort -u)
+  images_of_kept=$(for version in "${keep[@]}"; do compose_in "$ACS_RELEASES/$version" config --images 2>/dev/null; done | sort -u)
+  for version in "${remove[@]}"; do
+    rm -rf "${ACS_RELEASES:?}/$version"
+    echo "$(now) 古い版 $version を片付けました"
+  done
+  comm -23 <(printf '%s\n' "$images_of_removed") <(printf '%s\n' "$images_of_kept") |
+    while IFS= read -r image; do
+      [[ -n $image ]] && docker image rm "$image" >/dev/null 2>&1 && echo "$(now) イメージ $image を消しました"
+    done
+  return 0
+}
+
+# ---- 更新(acs-update ユニットの中で動く。setup からも動かす) ----
 
 update_state() {
   local finished=null
   [[ $1 != running ]] && finished="\"$(now)\""
-  put "$STATE/update.json" "{\"state\":\"$1\",\"step\":\"$2\",\"from\":\"$UPDATE_FROM\",\"to\":\"$UPDATE_TO\",\"startedAt\":\"$UPDATE_STARTED\",\"finishedAt\":$finished,\"reason\":$(jstr "${3-}"),\"backup\":$(jstr "$UPDATE_BACKUP")}"
+  put "$STATE/update.json" "{\"state\":\"$1\",\"step\":\"$2\",\"from\":\"$UPDATE_FROM\",\"to\":\"$UPDATE_TO\",\"startedAt\":\"$UPDATE_STARTED\",\"finishedAt\":$finished,\"reason\":$(jstr "${3-}"),\"backup\":$(jstr "$UPDATE_BACKUP"),\"rebootRequired\":$UPDATE_REBOOT}"
   echo "$(now) [$1] $2${3:+ ($3)}"
 }
 
-set_env_version() {
-  local env=$ACS_DIR/.env
-  if grep -q '^ACS_VERSION=' "$env"; then
-    sed -i "s/^ACS_VERSION=.*/ACS_VERSION=$1/" "$env"
-  else
-    printf '\nACS_VERSION=%s\n' "$1" >>"$env"
+# 今の版の DB を退避する。今の版がなければ(最初の導入)何もしない
+backup_db() {
+  if [[ -z $UPDATE_FROM_RELEASE ]]; then
+    echo "$(now) 前の版がないので、DB は退避しません"
+    return 0
   fi
+  local backup
+  backup="backups/acs-before-$UPDATE_TO-$(date +%Y%m%d-%H%M%S).sql.gz"
+  mkdir -p "$ACS_SHARED/backups" || return 1
+  if ! compose exec -T postgres pg_dump -U "$ACS_DB_USER" "$ACS_DB_NAME" | gzip >"$ACS_SHARED/$backup"; then
+    rm -f "$ACS_SHARED/$backup"
+    return 1
+  fi
+  chmod 600 "$ACS_SHARED/$backup"
+  UPDATE_BACKUP=$backup
+  echo "$(now) DB を $backup に退避しました"
 }
 
-# app が応答するまで待つ。バージョンを渡したら、そのバージョンが応答するまで待つ
-wait_health() {
-  local expected=${1-} deadline=$((SECONDS + ACS_UPDATE_WAIT_SECONDS)) version
-  while ((SECONDS < deadline)); do
-    version=$(current_version)
-    if [[ -n $expected && $version == "$expected" ]] || [[ -z $expected && $version != unknown ]]; then
-      echo "$(now) $version が応答しました"
-      return 0
-    fi
-    sleep "$ACS_UPDATE_POLL_SECONDS"
-  done
-  echo "$(now) ${ACS_UPDATE_WAIT_SECONDS} 秒待っても応答しません(今: $version)"
-  return 1
-}
-
+# 前の版に戻す: 前の版の install で本体のファイルを戻し、compose を前の版で動かし直す。DB は戻さない
 rollback() {
   local reason=$1
+  UPDATE_REBOOT=false
   update_state running rollback "$reason"
-  if cp -p "$ACS_DIR/.env.before-update" "$ACS_DIR/.env" &&
-    compose up -d "$ACS_SERVICE" && wait_health ""; then
+  if [[ -z $UPDATE_FROM_RELEASE || ! -x $ACS_RELEASES/$UPDATE_FROM_RELEASE/host/install ]]; then
+    echo "$(now) 戻す先の版がありません"
+    update_state failed rollback rollback-failed
+    return
+  fi
+  local rc
+  release_do "$UPDATE_FROM_RELEASE" host
+  rc=$?
+  if ((rc != 0 && rc != REBOOT_REQUIRED)); then
+    update_state failed rollback rollback-failed
+    return
+  fi
+  if switch_current "$UPDATE_FROM_RELEASE" &&
+    release_do "$UPDATE_FROM_RELEASE" up &&
+    release_do "$UPDATE_FROM_RELEASE" verify; then
     update_state rolledBack rollback "$reason"
   else
     update_state failed rollback rollback-failed
@@ -297,64 +432,88 @@ run_update() {
     exit 2
   fi
   UPDATE_TO=${BASH_REMATCH[1]}
-  UPDATE_FROM=$(current_version)
+  UPDATE_FROM_RELEASE=$(current_release)
+  UPDATE_FROM=${UPDATE_FROM_RELEASE:-$(current_version)}
   UPDATE_STARTED=$(now)
   UPDATE_BACKUP=""
+  UPDATE_REBOOT=false
   mkdir -p "$STATE" || exit 1
-  exec >"$STATE/update.log" 2>&1
+  # 記録は update.log と、ユニットのジャーナル(setup から動かしたときは画面)の両方に出す
+  exec > >(tee "$STATE/update.log") 2>&1
+  TEE_PID=$!
   echo "$(now) $UPDATE_FROM から $UPDATE_TO に更新します"
 
-  # 1. DB を退避する(うまくいかなければ何も変えずにやめる)
+  # 1. リリースのファイルを置く(うまくいかなければ何も変えずにやめる)
+  update_state running fetch
+  if ! fetch_release "$UPDATE_TO"; then
+    update_state failed fetch fetch-failed
+    return 1
+  fi
+
+  # 2. compose.yaml を確かめ、イメージを取る(今の版は動いたまま)
+  update_state running prepare
+  if ! release_do "$UPDATE_TO" prepare; then
+    update_state failed prepare prepare-failed
+    return 1
+  fi
+
+  # 3. DB を退避する
   update_state running backup
-  local backup
-  backup="backups/acs-before-$UPDATE_TO-$(date +%Y%m%d-%H%M%S).sql.gz"
-  mkdir -p "$ACS_DIR/backups"
-  if ! compose exec -T postgres pg_dump -U "$ACS_DB_USER" "$ACS_DB_NAME" | gzip >"$ACS_DIR/$backup"; then
-    rm -f "$ACS_DIR/$backup"
+  if ! backup_db; then
     update_state failed backup backup-failed
     return 1
   fi
-  chmod 600 "$ACS_DIR/$backup"
-  UPDATE_BACKUP=$backup
-  echo "$(now) DB を $backup に退避しました"
 
-  # 2. .env の ACS_VERSION を書き換えて、新しいイメージを取る(取れなければ .env を戻してやめる)
-  update_state running pull
-  if ! cp -p "$ACS_DIR/.env" "$ACS_DIR/.env.before-update"; then
-    update_state failed pull pull-failed
-    return 1
-  fi
-  set_env_version "$UPDATE_TO"
-  if ! compose pull "$ACS_SERVICE"; then
-    cp -p "$ACS_DIR/.env.before-update" "$ACS_DIR/.env"
-    update_state failed pull pull-failed
+  # 4. 本体のファイル(acs-host・systemd のユニット・Sway と Chromium の設定・パッケージ)を入れる
+  update_state running host
+  local rc
+  release_do "$UPDATE_TO" host
+  rc=$?
+  if ((rc == REBOOT_REQUIRED)); then
+    UPDATE_REBOOT=true
+  elif ((rc != 0)); then
+    rollback host-failed
     return 1
   fi
 
-  # 3. 入れ替える(マイグレーションは新しい app が起動するときに流れる)
-  update_state running restart
-  if ! compose up -d "$ACS_SERVICE"; then
-    rollback restart-failed
+  # 5. 入れ替える(マイグレーションは新しい app が起動するときに流れる)
+  update_state running up
+  if ! switch_current "$UPDATE_TO" || ! release_do "$UPDATE_TO" up; then
+    rollback up-failed
     return 1
   fi
 
-  # 4. 新しいバージョンが応答するまで待つ。応答しなければ前のバージョンに戻す
-  update_state running health
-  if ! wait_health "$UPDATE_TO"; then
-    rollback health-timeout
+  # 6. 新しい版が応答し、すべてのサービスが動き、acs-host が依頼に答えるまで待つ。だめなら前の版に戻す
+  update_state running verify
+  if ! release_do "$UPDATE_TO" verify; then
+    rollback verify-failed
     return 1
   fi
 
-  # 使わなくなった(タグの外れた)イメージを片付ける
+  prune_releases
   docker image prune -f >/dev/null 2>&1 || true
   update_state succeeded done
 }
 
 case ${1-} in
   process) process ;;
-  run-update) run_update "${2-}" ;;
+  run-update)
+    run_update "${2-}"
+    rc=$?
+    # tee が書き終えるのを待ってから終わる(すぐあとに update.log を読まれても欠けないように)
+    exec >&- 2>&-
+    [[ -n ${TEE_PID-} ]] && wait "$TEE_PID"
+    exit "$rc"
+    ;;
+  fetch)
+    if [[ ! ${2-} =~ $VERSION_RE ]]; then
+      echo "バージョンの形が違います" >&2
+      exit 2
+    fi
+    fetch_release "${BASH_REMATCH[1]}"
+    ;;
   *)
-    echo "使い方: acs-host process | acs-host run-update <バージョン>" >&2
+    echo "使い方: acs-host process | acs-host run-update <バージョン> | acs-host fetch <バージョン>" >&2
     exit 2
     ;;
 esac

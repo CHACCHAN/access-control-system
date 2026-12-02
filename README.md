@@ -71,9 +71,9 @@ access-control-system/
 
 ## 本番機への導入
 
-本番機(iMac 2012)には Debian 13 を入れ、サーバー側(app・PostgreSQL・VOICEVOX)を `prod/compose.yaml` で動かし、画面はホストの Chromium が Sway の上でキオスクモードで出す。app のイメージは GitHub のリリースを公開すると GHCR(`ghcr.io/chacchan/access-control-system:<版>`)に push される。
+本番機(iMac 2012)には Debian 13 を入れ、サーバー側(app・PostgreSQL・Redis・VOICEVOX・LLM)を `prod/compose.yaml` で動かし、画面はホストの Chromium が Sway の上でキオスクモードで出す。app のイメージは GitHub のリリースを公開すると GHCR(`ghcr.io/chacchan/access-control-system:<版>`)に push される。
 
-何も入っていない Debian 13 からの導入、更新(`compose.yaml` のタグを書き換えて `docker compose pull && docker compose up -d`)、DB の退避は [docs/system/production.md](docs/system/production.md) にまとめている。
+導入は、リポジトリを clone して `sudo prod/host/setup` を 1 回動かすだけ。そのあとの更新は、設定 › 更新のボタンで行う(リリースの `prod/` ごと入れ替わり、動かなければ前の版に戻る)。何も入っていない Debian 13 からの導入、更新、DB の退避は [docs/system/production.md](docs/system/production.md) にまとめている。
 
 ## ドキュメント
 

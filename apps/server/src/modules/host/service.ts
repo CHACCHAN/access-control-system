@@ -248,13 +248,14 @@ export function createHostService(deps: Deps): HostService {
     // acs-host が update.json を書く前でも「始めた」と分かるようにしておく
     update = {
       state: "running",
-      step: "backup",
+      step: "fetch",
       from: version,
       to: target,
       startedAt: reply.at,
       finishedAt: null,
       reason: null,
       backup: null,
+      rebootRequired: false,
     };
     await emit();
     watchUpdate();

@@ -1,0 +1,11 @@
+# 本番機に入れておく Debian のパッケージ。install が、入っていないものだけを apt-get install する。
+# Docker(docker-ce と compose)は先に手で入れる(docs/system/production.md)
+sway              # Wayland のコンポジタ。Chromium を全画面で出すだけに使う
+chromium          # キオスクの画面
+fonts-noto-cjk    # 日本語の予備のフォント(画面の文字はキオスクに同梱している)
+pipewire-audio    # 音声(効果音と読み上げ)
+wireplumber
+firmware-misc-nonfree  # GPU(nouveau)などのファームウェア
+curl              # acs-kiosk と acs-host が app の応答を確かめる
+ca-certificates
+git               # リリースをリポジトリから取り出す

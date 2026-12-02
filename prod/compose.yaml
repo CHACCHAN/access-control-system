@@ -1,11 +1,15 @@
 # 本番機(Debian 13 + Sway + Chromium)で動かすサーバー側。導入と運用の手順は docs/system/production.md。
 #
-#   cd prod && docker compose up -d
+# 本番機では、acs-host がリリースのタグ v<版> の prod/ を /srv/acs/releases/<版>/ に取り出し、
+# データと .env のある /srv/acs/shared を project directory にして動かす(docs/system/host-agent.md):
 #
-# 更新: 設定 › 更新 の「更新する」で、本番機の acs-host が行う(.env の ACS_VERSION を書き換えて pull・up -d)。
-# 手で行うときも、このファイルではなく .env の ACS_VERSION を書き換える(docs/system/production.md の「更新」)。
+#   docker compose --project-directory /srv/acs/shared --env-file /srv/acs/shared/.env \
+#     --env-file /srv/acs/releases/<版>/release.env -f /srv/acs/releases/<版>/compose.yaml up -d
+#
+# 手で操作するときは、同じことをする acs-compose を使う(例: acs-compose ps)。
+# 更新は 設定 › 更新 の「更新する」で行う。このファイルを本番機で書き換えないこと(次の版で置き換わる)。
 # postgres・redis・voicevox・llm のイメージのバージョンは .devcontainer/compose.yaml と揃えること。
-# データはすべて prod/data/ に bind する(名前付きボリュームは使わない。git 管理外)。
+# データはすべて project directory の data/ に bind する(名前付きボリュームは使わない)。
 name: acs
 
 # 人が付かずに動き続けるので、コンテナのログがディスクを食いつぶさないように上限を付ける
@@ -17,7 +21,7 @@ x-logging: &logging
 
 services:
   app:
-    # タグは .env の ACS_VERSION(なければ latest)。acs-host はこのイメージ名のまま、タグだけを替える
+    # タグは版の release.env の ACS_VERSION(なければ latest)
     image: ghcr.io/chacchan/access-control-system:${ACS_VERSION:-latest}
     # ステータス行にホストの IP と通信量を出すため、ホストのネットワークで動かす。
     # このとき ports は効かないので、app 自身が 127.0.0.1 でだけ待ち受ける(イメージの既定の HOST)。
@@ -28,7 +32,7 @@ services:
     environment:
       HOST: 127.0.0.1
       PORT: 3000
-      DATABASE_URL: postgresql://acs:${POSTGRES_PASSWORD:?prod/.env に POSTGRES_PASSWORD を書いてください}@127.0.0.1:5432/acs
+      DATABASE_URL: postgresql://acs:${POSTGRES_PASSWORD:?.env に POSTGRES_PASSWORD を書いてください}@127.0.0.1:5432/acs
       VOICEVOX_URL: http://127.0.0.1:50021
       # セリフを作る LLM と、作り置きのセリフと音声を置く Redis(docs/audio/lines.md)
       LLM_URL: http://127.0.0.1:8080
@@ -57,7 +61,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: acs
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?prod/.env に POSTGRES_PASSWORD を書いてください}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env に POSTGRES_PASSWORD を書いてください}
       POSTGRES_DB: acs
       TZ: ${TZ:-Asia/Tokyo}
     volumes:

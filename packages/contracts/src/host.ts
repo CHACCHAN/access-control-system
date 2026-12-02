@@ -9,6 +9,8 @@ export const HOST_LOG_SOURCES = [
   "app",
   "postgres",
   "voicevox",
+  "redis",
+  "llm",
   "kiosk",
   "chromium",
   "sway",
@@ -48,11 +50,31 @@ export type HostReleaseCheck =
   | { state: "ok"; latest: HostRelease | null; newer: boolean; checkedAt: string }
   | { state: "error"; error: string; checkedAt: string };
 
+/**
+ * 更新の段階。fetch(リリースのファイルを取り出す)→ prepare(イメージを取る)→ backup(DB の退避)→
+ * host(本体のファイルを入れる)→ up(入れ替え)→ verify(確かめ)→(rollback)→ done。
+ * pull・restart・health は 2.0 の acs-host が書いていたもの(前の update.json を読めるように残す)
+ */
+export const HOST_UPDATE_STEPS = [
+  "fetch",
+  "prepare",
+  "backup",
+  "host",
+  "up",
+  "verify",
+  "rollback",
+  "done",
+  "pull",
+  "restart",
+  "health",
+] as const;
+export type HostUpdateStep = (typeof HOST_UPDATE_STEPS)[number];
+
 /** 更新の進み具合。acs-host が state/update.json に書く */
 export interface HostUpdateRun {
   state: "running" | "succeeded" | "failed" | "rolledBack";
   /** いまの(終わったときは最後の)段階 */
-  step: "backup" | "pull" | "restart" | "health" | "rollback" | "done";
+  step: HostUpdateStep;
   /** 更新する前のバージョン(分からなければ unknown) */
   from: string;
   to: string;
@@ -60,17 +82,24 @@ export interface HostUpdateRun {
   finishedAt: string | null;
   /** うまくいかなかった理由(HostUpdateReason)。うまくいったときは null */
   reason: string | null;
-  /** 更新の前に取った DB の退避(compose.yaml のあるディレクトリからの相対パス) */
+  /** 更新の前に取った DB の退避(本番機の /srv/acs/shared からの相対パス) */
   backup: string | null;
+  /** 画面まわり(Sway・Chromium・自動ログイン・パッケージ)が変わり、再起動で反映する */
+  rebootRequired: boolean;
 }
 
-/** 更新がうまくいかなかった理由 */
+/** 更新がうまくいかなかった理由(pull-failed・restart-failed・health-timeout は 2.0 の acs-host のもの) */
 export type HostUpdateReason =
+  | "fetch-failed"
+  | "prepare-failed"
   | "backup-failed"
+  | "host-failed"
+  | "up-failed"
+  | "verify-failed"
+  | "rollback-failed"
   | "pull-failed"
   | "restart-failed"
-  | "health-timeout"
-  | "rollback-failed";
+  | "health-timeout";
 
 /** 本体の音量 */
 export interface HostVolume {

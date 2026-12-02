@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# setup: 本番機に ACS を入れる。最初の 1 回だけ、リポジトリの clone から root で動かす(何度動かしてもよい)。
+#
+#   sudo /opt/acs/prod/host/setup [<版>]     版を省くと、リポジトリのいちばん新しいタグ v<版>
+#   sudo ACS_ROOT=/data/acs /opt/acs/prod/host/setup   置き場所を /srv/acs 以外にするとき(初めの 1 回だけ効く)
+#
+# 1. /etc/acs/host.env を置き、acs-host を入れる
+# 2. /srv/acs/shared/.env を用意する。前の置き方(clone の prod/ で docker compose していた)なら、その .env を写す。
+#    初めてなら .env.example から作る(POSTGRES_PASSWORD はここで作る)。ACS_VERSION は外す(版は release.env で決まる)
+# 3. その版を releases/<版>/ に取り出し、イメージを取る(前の置き方で動いていれば、動かしたまま)
+# 4. 前の置き方なら、DB を退避してから止め、data/・backups/ を shared/ に移す
+# 5. acs-host run-update <版> で入れて動かす(本体のファイル・パッケージ・systemd のユニットも入れる)
+#
+# このあとの更新は、設定 › 更新 から行う。手順は docs/system/production.md。
+set -uo pipefail
+umask 022
+
+die() {
+  echo "setup: $*" >&2
+  exit 1
+}
+say() { echo "== $*"; }
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+LEGACY=$REPO/prod
+# テストで本体の外に入れるときの前置き(ふだんは空)
+SYSROOT=${ACS_SYSROOT:-}
+CONF=${ACS_HOST_CONF:-$SYSROOT/etc/acs/host.env}
+AGENT=$SYSROOT/usr/local/libexec/acs-host
+
+((EUID == 0)) || [[ -n $SYSROOT ]] || die "root で動かしてください: sudo $0 $*"
+[[ -d $REPO/.git ]] || die "$REPO が git のリポジトリではありません(git clone したものから動かす)"
+command -v docker >/dev/null || die "Docker を先に入れてください(docs/system/production.md の「Docker を入れる」)"
+docker compose version >/dev/null 2>&1 || die "docker compose が使えません(docker-compose-plugin を入れる)"
+command -v git >/dev/null || die "git を入れてください: sudo apt install -y git"
+if systemctl is-active --quiet acs-update.service; then
+  die "更新している最中です。終わってから動かしてください(journalctl -u acs-update -f)"
+fi
+
+# ---- 1. 設定と acs-host ----
+
+if [[ -f $CONF ]] && grep -q '^ACS_DIR=' "$CONF"; then
+  mv "$CONF" "$CONF.before-setup" || die "$CONF を移せません"
+  say "前の形の $CONF を $CONF.before-setup に移しました(書き換えていた値は、新しい $CONF に書き直す)"
+fi
+if [[ ! -f $CONF ]]; then
+  mkdir -p "$(dirname "$CONF")" &&
+    sed -e "s|^ACS_REPO_DIR=.*|ACS_REPO_DIR=$REPO|" -e "s|^ACS_ROOT=.*|ACS_ROOT=${ACS_ROOT:-/srv/acs}|" \
+      "$HERE/acs-host.env" >"$CONF" &&
+    chmod 644 "$CONF" || die "$CONF を置けません"
+  say "$CONF を置きました"
+fi
+export ACS_HOST_CONF=$CONF
+# shellcheck source=/dev/null
+. "$CONF"
+ACS_ROOT=${ACS_ROOT:-/srv/acs}
+ACS_REPO_DIR=${ACS_REPO_DIR:-$REPO}
+SHARED=$ACS_ROOT/shared
+STATE=${ACS_HOST_DIR:-$SHARED/data/host}/state
+
+# 版の install が、このあと同じものか新しいものに入れ替える
+mkdir -p "$(dirname "$AGENT")" &&
+  cp "$HERE/acs-host" "$AGENT.tmp" && chmod 755 "$AGENT.tmp" && chown root:root "$AGENT.tmp" &&
+  mv -f "$AGENT.tmp" "$AGENT" || die "acs-host を $AGENT に置けません"
+
+as_repo_owner() {
+  local owner
+  owner=$(stat -c %U "$ACS_REPO_DIR") || return 1
+  if [[ $owner == root ]]; then "$@"; else runuser -u "$owner" -- "$@"; fi
+}
+
+# ---- 2. 版を決める ----
+
+version=${1-}
+if [[ -z $version ]]; then
+  as_repo_owner git -C "$ACS_REPO_DIR" fetch --quiet --tags origin ||
+    say "リポジトリのタグを取れませんでした。手元のタグから選びます"
+  version=$(as_repo_owner git -C "$ACS_REPO_DIR" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+  [[ -n $version ]] || die "リポジトリにリリースのタグ(v<版>)がありません"
+fi
+version=${version#v}
+say "ACS $version を $ACS_ROOT に入れます"
+
+# ---- 3. shared/.env ----
+
+mkdir -p "$SHARED" || die "$SHARED を作れません"
+if [[ ! -f $SHARED/.env ]]; then
+  if [[ -f $LEGACY/.env ]]; then
+    sed '/^ACS_VERSION=/d' "$LEGACY/.env" >"$SHARED/.env" || die ".env を写せません"
+    say "$LEGACY/.env を $SHARED/.env に写しました(ACS_VERSION は外しました)"
+  else
+    password=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
+    sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$password/" -e '/^ACS_VERSION=/d' \
+      "$LEGACY/.env.example" >"$SHARED/.env" || die ".env を作れません"
+    say "$SHARED/.env を作りました(POSTGRES_PASSWORD は作ったもの)"
+  fi
+fi
+# 管理用のユーザー(docker のグループ)が acs-compose で読めるようにする
+if getent group docker >/dev/null; then
+  chown root:docker "$SHARED/.env" && chmod 640 "$SHARED/.env"
+else
+  chown root:root "$SHARED/.env" && chmod 600 "$SHARED/.env"
+fi
+
+# ---- 4. 取り出して、イメージを取る ----
+
+"$AGENT" fetch "$version" || die "v$version を取り出せませんでした"
+ACS_RELEASE=$ACS_ROOT/releases/$version ACS_VERSION=$version \
+  "$ACS_ROOT/releases/$version/host/install" prepare || die "イメージを取れませんでした"
+
+# ---- 5. 前の置き方から移す ----
+
+if [[ -d $LEGACY/data && ! -e $SHARED/data ]]; then
+  say "前の置き方($LEGACY)から移します"
+  legacy() { docker compose --project-directory "$LEGACY" "$@"; }
+  mkdir -p "$LEGACY/backups"
+  if legacy ps --status running --services 2>/dev/null | grep -qx postgres; then
+    backup="$LEGACY/backups/acs-before-setup-$(date +%Y%m%d-%H%M%S).sql.gz"
+    legacy exec -T postgres pg_dump -U acs acs | gzip >"$backup" || die "DB を退避できませんでした(何も移していません)"
+    chmod 600 "$backup"
+    say "DB を $backup に退避しました"
+  fi
+  legacy down || die "前の置き方のコンテナを止められませんでした(何も移していません)"
+  mv "$LEGACY/data" "$SHARED/data" || die "$LEGACY/data を $SHARED/data に移せません"
+  mkdir -p "$SHARED/backups"
+  find "$LEGACY/backups" -mindepth 1 -maxdepth 1 -exec mv -t "$SHARED/backups/" -- {} + ||
+    die "$LEGACY/backups を移せません"
+  rmdir "$LEGACY/backups" 2>/dev/null
+  # 前の置き方で docker compose up しても、空の DB で動き出さないようにする
+  [[ -f $LEGACY/.env ]] && mv "$LEGACY/.env" "$LEGACY/.env.moved-to-shared"
+  say "data/・backups/ を $SHARED に移しました"
+fi
+
+# ---- 6. 入れて動かす ----
+
+"$AGENT" run-update "$version"
+result=$(cat "$STATE/update.json" 2>/dev/null)
+if [[ $result != *'"state":"succeeded"'* ]]; then
+  die "入れられませんでした。記録は $STATE/update.log。直してから、もう一度 setup を動かしてください"
+fi
+say "ACS $version を入れました。acs-compose ps で動いているサービスを見られます"
+if [[ $result == *'"rebootRequired":true'* ]]; then
+  say "画面(Sway・Chromium・自動ログイン)を入れたので、sudo reboot で再起動してください"
+fi

@@ -94,7 +94,7 @@ flowchart LR
 
 - 最初は docker.sock や logind の D-Bus をコンテナに渡す案だったが、更新(compose の pull・up)まで含めると権限が大きくなりすぎるので、**systemd の path ユニット**にした。app は共有のフォルダ(`data/host/requests`)に `<id>.<操作>[.<引数>]` という空のファイルを置くだけで、何をするかはホストの `/usr/local/libexec/acs-host`(root 所有)が決める。返事のフォルダはコンテナに読み取り専用で渡す。
 - 操作は `ping`・`volume`・`logs`・`update`・`reboot`・`poweroff` だけ。名前は正規表現で検査し、外れたものは捨てる。
-- 更新は `systemd-run` で別のユニット(`acs-update`)にする。app のコンテナが入れ替わっても続き、DB の退避 → `.env` の `ACS_VERSION` の書き換えと pull → `up -d app` → 新しいバージョンが `/api/health` に出るまで待つ、の順で行い、出なければ `.env` を戻して入れ替え直す。DB は戻さない(退避から手で戻す)。
+- 更新は `systemd-run` で別のユニット(`acs-update`)にする。app のコンテナが入れ替わっても続く。2026-12-03 に、イメージだけでなく版ごとの `prod/` も入れ替える形に変えた(下の「配布と更新」)。DB は戻さない(退避から手で戻す)。
 - 開発環境には acs-host がないので、app に `HOST_AGENT_DIR` を渡さない。画面には「この環境では本体を操作できません」と出る。
 - ディスプレイの電源(Sway IPC の `output * power off/on`)は作っていない。足すなら acs-host に操作を 1 つ足し、kiosk ユーザーで `swaymsg` を動かす。
 
@@ -117,9 +117,18 @@ flowchart LR
 
 ## 配布と更新
 
-実装済み。GitHub のリリースで app のイメージを GHCR に push し(`.github/workflows/release.yaml`)、本番機では設定 › 更新のボタンで acs-host が入れ替える(手で行うときは `prod/.env` の `ACS_VERSION` を書き換える)。手順は [../system/production.md](../system/production.md) の「更新」、CI は [../system/development.md](../system/development.md) を参照。
+実装済み。GitHub のリリースで app のイメージを GHCR に push し(`.github/workflows/release.yaml`)、本番機では設定 › 更新のボタンで acs-host が入れ替える。手順は [../system/production.md](../system/production.md) の「更新」、仕組みは [../system/host-agent.md](../system/host-agent.md) の「更新」、CI は [../system/development.md](../system/development.md) を参照。
 
-2026-11-27 には「設定画面からの更新は作らない」と決めていた(app のコンテナにホストの Docker を操作させないため)。2026-12-02 に、app には名前だけのファイルを置かせ、Docker の操作はホストの acs-host だけが行う形にして、設定画面から更新できるようにした。app が更新できるのは、`update.repository` のリリースにある、今より新しいバージョンのイメージへの入れ替えだけである。
+2026-11-27 には「設定画面からの更新は作らない」と決めていた(app のコンテナにホストの Docker を操作させないため)。2026-12-02 に、app には名前だけのファイルを置かせ、Docker の操作はホストの acs-host だけが行う形にして、設定画面から更新できるようにした。
+
+2026-12-03 に、更新の範囲を広げた。それまでの更新は `.env` の `ACS_VERSION` を書き換えて app のイメージだけを入れ替えていたので、セリフの生成で redis と llm のサービスを足したときに、本番機で `git pull` と `docker compose up -d` を手で行う必要があった。「更新は設定画面だけで済ませたい」という求めに合わせて、次の形にした:
+
+- 版ごとに置く: タグ `v<版>` の `prod/` を `/srv/acs/releases/<版>/` に取り出し、`current` のリンクで動かす版を決める。データと `.env` は `/srv/acs/shared/` に置き、compose の project directory にする。前の版がそのまま残るので、戻すときはリンクを戻して compose し直すだけで済む。
+- 版ごとの手順は、その版の `prod/host/install` が持つ(`prepare`・`host`・`up`・`verify`)。acs-host は段取りだけを持つので、新しい版で要る手順(サービス・パッケージ・本体のファイルの追加)は、前の版の acs-host のまま入る。install は acs-host 自身・systemd のユニット・Sway と Chromium の設定・パッケージも入れる。
+- 新しい版を動かしてから確かめる(`/api/health` の版・すべてのサービス・入れ替えた acs-host が依頼に答えること)。だめなら前の版の install で本体のファイルを戻し、前の版の compose で動かし直す。イメージの取得は今の版を動かしたまま行う。
+- 入れる版は、本番機の側で決めた clone(`/etc/acs/host.env` の `ACS_REPO_DIR`)のタグから取る。app が渡せるのはバージョンの番号だけ。
+- ターミナルでの作業は、最初の導入(と 2.0 の置き方からの移し替え)の `prod/host/setup` 1 回だけ。2.0 の acs-host は新しい置き方を知らないので、2.0 からはこの 1 回が要る。
+- 採らなかったもの: 毎回 `git pull` した clone の `prod/` でそのまま動かす(書きかけの状態で動き、戻すのも難しい)、Watchtower などの自動更新(本体のファイルやサービスの追加を入れられない)。
 
 ## 未決事項
 

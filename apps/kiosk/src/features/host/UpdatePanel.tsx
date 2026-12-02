@@ -1,41 +1,57 @@
-import type { HostReleaseCheck, HostStatus, HostUpdateRun } from "@acs/contracts";
+import type { HostReleaseCheck, HostStatus, HostUpdateReason, HostUpdateRun } from "@acs/contracts";
 import { useState } from "react";
 import { api } from "../../api";
 import { AgentRow, ConfirmButton, formatDateTime, Note, Row } from "./parts";
 import { readHostResponse, useHostStatus } from "./useHostStatus";
 
 const STEPS: Record<HostUpdateRun["step"], string> = {
+  fetch: "リリースのファイルを取り出しています",
+  prepare: "新しいイメージを取っています(今のバージョンは動いたまま)",
   backup: "DB を退避しています",
+  host: "本体のファイルを入れています",
+  up: "入れ替えています",
+  verify: "新しいバージョンが動き出すのを確かめています",
+  rollback: "うまくいかなかったので、前のバージョンに戻しています",
+  done: "終わりました",
+  // 2.0 の acs-host が書いていた段階
   pull: "新しいイメージを取っています",
   restart: "入れ替えています",
   health: "新しいバージョンが起動するのを待っています",
-  rollback: "うまくいかなかったので、前のバージョンに戻しています",
-  done: "終わりました",
 };
 
-const REASONS: Record<string, string> = {
-  "backup-failed": "DB を退避できませんでした。何も変えていません",
-  "pull-failed":
+const REASONS: Record<HostUpdateReason, string> = {
+  "fetch-failed":
+    "リリースのファイルを取り出せませんでした。本番機から GitHub に届くか、リポジトリにそのバージョンのタグがあるかを確かめてください。何も変えていません",
+  "prepare-failed":
     "新しいイメージを取れませんでした。リリースのイメージができあがっているか、本番機から GitHub に届くかを確かめてください。何も変えていません",
+  "backup-failed": "DB を退避できませんでした。何も変えていません",
+  "host-failed": "本体のファイルかパッケージを入れられませんでした",
+  "up-failed": "新しいバージョンに入れ替えられませんでした",
+  "verify-failed":
+    "新しいバージョンが決まった時間のうちに動き出しませんでした(応答しない、止まったサービスがある、acs-host が答えない)",
+  "rollback-failed":
+    "前のバージョンにも戻せませんでした。本番機で acs-compose ps と、ログ(更新)を確かめてください",
+  "pull-failed": "新しいイメージを取れませんでした。何も変えていません",
   "restart-failed": "新しいバージョンに入れ替えられませんでした",
   "health-timeout": "新しいバージョンが決まった時間のうちに応答しませんでした",
-  "rollback-failed":
-    "前のバージョンにも戻せませんでした。本番機で docker compose ps と、ログ(サーバー)を確かめてください",
 };
 
+const reasonText = (reason: string) =>
+  (REASONS as Record<string, string | undefined>)[reason] ?? reason;
+
 function UpdateRunView({ run }: { run: HostUpdateRun }) {
-  const reason = run.reason ? (REASONS[run.reason] ?? run.reason) : null;
+  const reason = run.reason ? reasonText(run.reason) : null;
   const backup = run.backup && (
     <Note>
-      更新の前の DB は {run.backup} に退避しています。DB を戻すときは docs/system/production.md
-      の「DB の退避と戻し方」
+      更新の前の DB は本番機の /srv/acs/shared/{run.backup} に退避しています。DB を戻すときは
+      docs/system/production.md の「DB の退避と戻し方」
     </Note>
   );
   switch (run.state) {
     case "running":
       return (
         <>
-          {run.from} から {run.to} へ: {STEPS[run.step]}
+          {run.from} から {run.to} へ: {STEPS[run.step] ?? run.step}
           <Note>
             {formatDateTime(run.startedAt)}{" "}
             に始めました。入れ替えの間は画面がサーバーとつながらなくなり、終わると自動で読み込み直します
@@ -47,6 +63,11 @@ function UpdateRunView({ run }: { run: HostUpdateRun }) {
         <>
           {run.to} に更新しました
           {run.finishedAt && <Note>{formatDateTime(run.finishedAt)}</Note>}
+          {run.rebootRequired && (
+            <Note warn>
+              画面まわり(Sway・Chromium・自動ログイン)のファイルかパッケージが変わりました。下の「再起動する」で反映します
+            </Note>
+          )}
           {backup}
         </>
       );
@@ -145,14 +166,19 @@ function blockedReason(status: HostStatus): string | null {
  */
 export function UpdatePanel() {
   const { status, setStatus } = useHostStatus();
-  const [busy, setBusy] = useState<"check" | "update" | null>(null);
+  const [busy, setBusy] = useState<"check" | "update" | "reboot" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const run = async (kind: "check" | "update") => {
+  const run = async (kind: "check" | "update" | "reboot") => {
     setBusy(kind);
     setError(null);
     try {
-      const res = kind === "check" ? await api.host.check.$post() : await api.host.update.$post();
+      const res =
+        kind === "check"
+          ? await api.host.check.$post()
+          : kind === "update"
+            ? await api.host.update.$post()
+            : await api.host.reboot.$post();
       setStatus(await readHostResponse(res));
     } catch (cause) {
       console.warn("[host] サーバーに頼めませんでした", cause);
@@ -167,6 +193,12 @@ export function UpdatePanel() {
   }
   const latest = status.release.state === "ok" ? status.release.latest : null;
   const blocked = blockedReason(status);
+  // 更新で画面まわりが変わったら、再起動で反映する(再起動を頼んだあとは出さない)
+  const rebootSuggested =
+    status.update?.state === "succeeded" &&
+    status.update.rebootRequired &&
+    status.agent.state === "ready" &&
+    status.power === null;
 
   return (
     <section className="mt-16" aria-labelledby="update-heading">
@@ -207,11 +239,20 @@ export function UpdatePanel() {
               ? `${latest.version} に更新する`
               : "更新する"
           }
-          question={`${status.version} から ${latest?.version ?? ""} に更新します。DB を退避してから入れ替え、数分の間キオスクは使えなくなります。新しいバージョンが起動しなければ、前のバージョンに戻します`}
+          question={`${status.version} から ${latest?.version ?? ""} に更新します。新しいバージョンのファイルとイメージを取り、DB を退避してから入れ替えます。入れ替えの数分の間はキオスクを使えません。新しいバージョンが動き出さなければ、前のバージョンに戻します`}
           confirmLabel="更新を始める"
           disabled={!status.canUpdate || busy !== null}
           onConfirm={() => void run("update")}
         />
+        {rebootSuggested && (
+          <ConfirmButton
+            label="再起動する"
+            question="キオスク本体を再起動します。立ち上がるまでの数分の間、キオスクは使えません"
+            confirmLabel="再起動する"
+            disabled={busy !== null}
+            onConfirm={() => void run("reboot")}
+          />
+        )}
         {error && <p className="font-medium text-warn-ink">{error}</p>}
       </div>
       {blocked && !error && <p className="mt-3 text-base text-field/70">{blocked}</p>}

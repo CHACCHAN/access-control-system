@@ -334,9 +334,9 @@ interface UpstreamStatus {
 
 - **`GET /api/host`**: 今わかっている状態(`HostStatus`)をすぐ返す。acs-host とのつながりと音量の確認は後ろで行い、結果は WebSocket の `host.status` で届く。
 - **`POST /api/host/check`**: GitHub のリリースを今すぐ確かめ、そのあとの状態を返す。確かめられなくても 200 で、理由は `release.error` に入る。
-- **`POST /api/host/update`**: いちばん新しいリリースへの更新を始める。`canUpdate` でなければ 409(更新している・電源を頼んだあと・新しいバージョンがない)。始めたら `update.state` が `running` の状態を返し、進み具合は `host.status` で届く。
+- **`POST /api/host/update`**: いちばん新しいリリースへの更新を始める(リリースのファイルの取り出しから、本体のファイルの入れ替えまで。→ [本体の操作(acs-host)](../system/host-agent.md) の「更新」)。`canUpdate` でなければ 409(更新している・電源を頼んだあと・新しいバージョンがない)。始めたら `update.state` が `running` の状態を返し、進み具合は `host.status` で届く。
 - **`POST /api/host/reboot`**・**`POST /api/host/poweroff`**: 3 秒ほどあとに再起動・電源オフする。更新している間は 409。頼めたら `power` が `reboot` / `poweroff` の状態を返す。
-- **`GET /api/host/logs/:source`**: ログの新しいほうの行(設定 `system.logLines`)。`source` は `app`・`postgres`・`voicevox`・`kiosk`・`chromium`・`sway`・`system`・`update`。`update` は最後の更新の記録で、1 度も更新していなければ 404。
+- **`GET /api/host/logs/:source`**: ログの新しいほうの行(設定 `system.logLines`)。`source` は `app`・`postgres`・`voicevox`・`redis`・`llm`・`kiosk`・`chromium`・`sway`・`system`・`update`。`update` は最後の更新の記録で、1 度も更新していなければ 404。
 
 | 状態コード | 意味                                                                 |
 | ---------- | -------------------------------------------------------------------- |
@@ -390,13 +390,17 @@ interface HostRelease {
 
 interface HostUpdateRun {
   state: "running" | "succeeded" | "failed" | "rolledBack";
-  step: "backup" | "pull" | "restart" | "health" | "rollback" | "done";
+  // fetch → prepare → backup → host → up → verify →(rollback)→ done。pull・restart・health は 2.0 の acs-host のもの
+  step: HostUpdateStep;
   from: string;
   to: string;
   startedAt: string;
   finishedAt: string | null;
-  reason: string | null; // backup-failed・pull-failed・restart-failed・health-timeout・rollback-failed
-  backup: string | null; // 更新の前に取った DB の退避(prod/ からの相対パス)
+  // fetch-failed・prepare-failed・backup-failed・host-failed・up-failed・verify-failed・rollback-failed
+  // (2.0 の acs-host は pull-failed・restart-failed・health-timeout)
+  reason: string | null;
+  backup: string | null; // 更新の前に取った DB の退避(本番機の /srv/acs/shared からの相対パス)
+  rebootRequired: boolean; // 画面まわり(Sway・Chromium・自動ログイン・パッケージ)が変わり、再起動で反映する
 }
 ```
 

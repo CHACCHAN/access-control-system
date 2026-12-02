@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# install: この版(リリースのタグ v<版> の prod/)を本番機に入れる。root で動かす。
+# acs-host(設定 › 更新)と setup(最初の導入)が、releases/<版>/host/install として呼ぶ。
+#
+#   ACS_RELEASE=<版のディレクトリ> ACS_VERSION=<版> install <prepare|host|up|verify>
+#
+#   prepare  compose.yaml を確かめ、イメージをすべて取る(今の版は動いたまま)
+#   host     本体のファイル(acs-host・systemd のユニット・acs-compose・Sway と Chromium の設定・自動ログイン)と
+#            apt のパッケージを入れる。キオスクのユーザーがなければ作る。
+#            画面まわり(Sway・Chromium・自動ログイン・パッケージ)が変わったら終了コード 10(再起動で反映する)
+#   up       データのディレクトリを用意して、docker compose up -d --remove-orphans
+#   verify   /api/health がこの版を返し、すべてのサービスが動き、acs-host が依頼に答えるまで待つ
+#
+# acs-host とのやり取りは、この 4 つのコマンドと終了コード(0・10・ほか)だけ。中身は版ごとに変えてよい
+# (新しい版の install を、前の版の acs-host が呼ぶ。前の版に戻すときは、前の版の install を呼ぶ)。
+# 置き場所の決まりは docs/system/host-agent.md。
+set -uo pipefail
+umask 022
+
+ACS_HOST_CONF=${ACS_HOST_CONF:-/etc/acs/host.env}
+if [[ -r $ACS_HOST_CONF ]]; then
+  # shellcheck source=/dev/null
+  . "$ACS_HOST_CONF"
+fi
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+ACS_RELEASE=${ACS_RELEASE:-$(dirname "$HERE")}
+ACS_VERSION=${ACS_VERSION:-$(basename "$ACS_RELEASE")}
+ACS_ROOT=${ACS_ROOT:-/srv/acs}
+ACS_SHARED=$ACS_ROOT/shared
+ACS_HOST_DIR=${ACS_HOST_DIR:-$ACS_SHARED/data/host}
+KIOSK_USER=${KIOSK_USER:-kiosk}
+ACS_HEALTH_URL=${ACS_HEALTH_URL:-http://127.0.0.1:3000/api/health}
+ACS_UPDATE_WAIT_SECONDS=${ACS_UPDATE_WAIT_SECONDS:-600}
+ACS_UPDATE_POLL_SECONDS=${ACS_UPDATE_POLL_SECONDS:-5}
+# acs-host が依頼に答えるまで待つ秒数(0 なら確かめない)
+ACS_VERIFY_AGENT_SECONDS=${ACS_VERIFY_AGENT_SECONDS:-30}
+# 動いていなくても更新を続けるサービス(空白で区切る)。llm はセリフの生成をオンにしたときだけ使い、
+# 動かなくても app は「読み上げ」の文で動くので、これのせいで前の版に戻さない
+ACS_VERIFY_OPTIONAL=${ACS_VERIFY_OPTIONAL-llm}
+# app のコンテナの uid(prod/Dockerfile)。モデルと依頼のフォルダに書く
+APP_UID=1000
+# テストで本体の外に入れるときの前置き(ふだんは空)
+SYSROOT=${ACS_SYSROOT:-}
+REBOOT_REQUIRED=10
+
+now() { date -Is; }
+
+compose() {
+  docker compose --project-directory "$ACS_SHARED" --env-file "$ACS_SHARED/.env" \
+    --env-file "$ACS_RELEASE/release.env" -f "$ACS_RELEASE/compose.yaml" "$@"
+}
+
+# ---- prepare ----
+
+do_prepare() {
+  if [[ ! -f $ACS_SHARED/.env ]]; then
+    echo "$(now) $ACS_SHARED/.env がありません(setup で作る)"
+    return 1
+  fi
+  compose config --quiet || return 1
+  compose pull --quiet || return 1
+  echo "$(now) イメージを取りました"
+}
+
+# ---- host ----
+
+CHANGED_SESSION=0
+CHANGED_UNITS=0
+CHANGED_PATH_UNIT=0
+FAILED=0
+
+# 中身・権限・持ち主が同じなら何もしない。違えば一時ファイルに書いてから置き換える
+# (動いている acs-host などは前の中身のまま動き続ける)。0: 入れた、1: 同じだった、2: 失敗
+place() {
+  local src=$1 dest=$2 mode=$3 owner=${4:-root:root} dir tmp
+  if [[ -f $dest && ! -L $dest ]] && cmp -s "$src" "$dest" &&
+    [[ $(stat -c %a "$dest") == "$mode" ]] &&
+    { ((EUID != 0)) || [[ $(stat -c %U:%G "$dest") == "$owner" ]]; }; then
+    return 1
+  fi
+  dir=$(dirname "$dest")
+  mkdir -p "$dir" || return 2
+  tmp=$(mktemp "$dir/.acs-install.XXXXXX") || return 2
+  if cp "$src" "$tmp" && chmod "$mode" "$tmp" && chown "$owner" "$tmp" && mv -f "$tmp" "$dest"; then
+    echo "$(now) 入れました: $dest"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 2
+}
+
+# put_file <種類> <元> <置き場所> <権限> [持ち主]。種類: agent・unit・path・session
+put_file() {
+  local kind=$1
+  shift
+  place "$@"
+  case $? in
+    0)
+      case $kind in
+        unit) CHANGED_UNITS=1 ;;
+        path) CHANGED_UNITS=1 CHANGED_PATH_UNIT=1 ;;
+        session) CHANGED_SESSION=1 ;;
+      esac
+      ;;
+    1) ;;
+    *)
+      echo "$(now) 入れられませんでした: $2"
+      FAILED=1
+      ;;
+  esac
+}
+
+# @ACS_REQUESTS@・@KIOSK_USER@ を、この本番機の値にしたものを一時ファイルに書く
+render() {
+  local tmp
+  tmp=$(mktemp) || return 1
+  sed -e "s|@ACS_REQUESTS@|$ACS_HOST_DIR/requests|g" -e "s|@KIOSK_USER@|$KIOSK_USER|g" "$1" >"$tmp" || return 1
+  printf '%s' "$tmp"
+}
+
+ensure_packages() {
+  local wanted=() missing=() name
+  mapfile -t wanted < <(sed -e 's/#.*//' "$HERE/packages.txt" | tr -s ' \t' '\n' | sed '/^$/d')
+  for name in "${wanted[@]}"; do
+    dpkg-query -W -f='${Status}' "$name" 2>/dev/null | grep -q 'install ok installed' || missing+=("$name")
+  done
+  ((${#missing[@]} == 0)) && return 0
+  echo "$(now) パッケージを入れます: ${missing[*]}"
+  if apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}"; then
+    CHANGED_SESSION=1
+    return 0
+  fi
+  return 1
+}
+
+ensure_kiosk_user() {
+  if ! id -u "$KIOSK_USER" >/dev/null 2>&1; then
+    echo "$(now) キオスク用のユーザー $KIOSK_USER を作ります(パスワードではログインできない)"
+    adduser --disabled-password --comment "ACS kiosk" "$KIOSK_USER" || return 1
+    CHANGED_SESSION=1
+  fi
+  # 画面(GPU)・カメラ・音を使う
+  usermod -aG video,render,audio "$KIOSK_USER" || echo "$(now) $KIOSK_USER を video・render・audio のグループに入れられませんでした"
+  return 0
+}
+
+do_host() {
+  ensure_packages || {
+    echo "$(now) パッケージを入れられませんでした"
+    return 1
+  }
+  ensure_kiosk_user || return 1
+  local home path_unit autologin
+  home=$(getent passwd "$KIOSK_USER" | cut -d: -f6)
+  [[ -n $home ]] || return 1
+  path_unit=$(render "$HERE/acs-host.path") || return 1
+  autologin=$(render "$HERE/autologin.conf") || return 1
+
+  # 本体の操作(acs-host)と、手で compose を使うときの acs-compose
+  put_file agent "$HERE/acs-host" "$SYSROOT/usr/local/libexec/acs-host" 755
+  put_file agent "$HERE/acs-compose" "$SYSROOT/usr/local/bin/acs-compose" 755
+  put_file unit "$HERE/acs-host.service" "$SYSROOT/etc/systemd/system/acs-host.service" 644
+  put_file path "$path_unit" "$SYSROOT/etc/systemd/system/acs-host.path" 644
+  # 本番機ごとの設定は、なければ置く(書き換えたものは残す)
+  if [[ ! -e $SYSROOT/etc/acs/host.env ]]; then
+    put_file agent "$HERE/acs-host.env" "$SYSROOT/etc/acs/host.env" 644
+  fi
+  # 画面: Sway・Chromium・tty1 の自動ログイン。動いている画面には再起動で反映する
+  put_file session "$HERE/sway.config" "$SYSROOT/etc/acs/sway.config" 644
+  put_file session "$HERE/acs-kiosk" "$SYSROOT/usr/local/bin/acs-kiosk" 755
+  put_file session "$HERE/chromium-policy.json" "$SYSROOT/etc/chromium/policies/managed/acs-kiosk.json" 644
+  put_file session "$HERE/kiosk.bash_profile" "$SYSROOT$home/.bash_profile" 644 "$KIOSK_USER:$KIOSK_USER"
+  put_file session "$autologin" "$SYSROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" 644
+  rm -f "$path_unit" "$autologin"
+  ((FAILED)) && return 1
+
+  if ((CHANGED_UNITS || CHANGED_SESSION)); then
+    systemctl daemon-reload || return 1
+  fi
+  systemctl enable --quiet acs-host.path || return 1
+  if ((CHANGED_PATH_UNIT)); then
+    systemctl restart acs-host.path || return 1
+  else
+    systemctl start acs-host.path || return 1
+  fi
+  if ((CHANGED_SESSION)); then
+    echo "$(now) 画面まわりが変わりました。再起動すると反映します"
+    return $REBOOT_REQUIRED
+  fi
+  return 0
+}
+
+# ---- up ----
+
+# ディレクトリを用意する(中身の持ち主は変えない)
+ensure_dir() {
+  mkdir -p "$1" && chown "$2" "$1" && chmod "$3" "$1"
+}
+
+do_up() {
+  local data=$ACS_SHARED/data
+  mkdir -p "$data/postgres" "$data/redis" "$data/llm" "$ACS_SHARED/backups" || return 1
+  ensure_dir "$data/models" "$APP_UID:$APP_UID" 755 || return 1
+  # acs-host への依頼(app が書く)と、その返事(root だけが書く。app には読み取り専用で渡す)
+  ensure_dir "$ACS_HOST_DIR" root:root 755 || return 1
+  ensure_dir "$ACS_HOST_DIR/requests" "$APP_UID:$APP_UID" 700 || return 1
+  ensure_dir "$ACS_HOST_DIR/state" root:root 755 || return 1
+  compose up -d --remove-orphans || return 1
+}
+
+# ---- verify ----
+
+health_version() {
+  local body
+  body=$(curl -fsS --max-time 5 "$ACS_HEALTH_URL" 2>/dev/null) || return 0
+  [[ $body =~ \"version\":\"([0-9A-Za-z.+-]{1,64})\" ]] && printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# 動いていないか、ヘルスチェックが通っていないサービス(「サービス 状態 ヘルス」の行)。コンテナがなければ「<サービス> なし」。
+# 引数を付けると、そのサービスだけを見る(付けなければ ACS_VERIFY_OPTIONAL のもの以外)
+services_not_ready() {
+  local services ps
+  services=$(compose config --services) || {
+    echo "(docker compose config に失敗)"
+    return
+  }
+  ps=$(compose ps --all --format '{{.Service}} {{.State}} {{.Health}}') || {
+    echo "(docker compose ps に失敗)"
+    return
+  }
+  awk -v optional=" $ACS_VERIFY_OPTIONAL " -v only="${1-}" '
+    function wanted(s) { return only != "" ? index(" " only " ", " " s " ") > 0 : index(optional, " " s " ") == 0 }
+    NR == FNR { if ($1 != "" && wanted($1)) want[$1] = 1; next }
+    $1 == "" || !($1 in want) { next }
+    { seen[$1] = 1; if ($2 != "running" || ($3 != "" && $3 != "healthy")) print }
+    END { for (s in want) if (!(s in seen)) print s " なし" }' \
+    <(printf '%s\n' "$services") <(printf '%s\n' "$ps")
+}
+
+wait_agent() {
+  local id deadline
+  id="$(date +%s)-verify"
+  deadline=$((SECONDS + ACS_VERIFY_AGENT_SECONDS))
+  rm -f "$ACS_HOST_DIR/state/results/$id.json"
+  : >"$ACS_HOST_DIR/requests/$id.ping" || return 1
+  while ((SECONDS < deadline)); do
+    if [[ -s $ACS_HOST_DIR/state/results/$id.json ]]; then
+      echo "$(now) acs-host が依頼に答えました"
+      return 0
+    fi
+    sleep 1
+  done
+  rm -f "$ACS_HOST_DIR/requests/$id.ping"
+  echo "$(now) acs-host が ${ACS_VERIFY_AGENT_SECONDS} 秒のうちに依頼に答えません(systemctl status acs-host.path)"
+  return 1
+}
+
+do_verify() {
+  local deadline=$((SECONDS + ACS_UPDATE_WAIT_SECONDS)) version="" waiting=""
+  while ((SECONDS < deadline)); do
+    version=$(health_version)
+    waiting=$(services_not_ready)
+    if [[ $version == "$ACS_VERSION" && -z $waiting ]]; then
+      echo "$(now) $ACS_VERSION が応答し、すべてのサービスが動いています"
+      break
+    fi
+    sleep "$ACS_UPDATE_POLL_SECONDS"
+  done
+  if [[ $version != "$ACS_VERSION" || -n $waiting ]]; then
+    echo "$(now) ${ACS_UPDATE_WAIT_SECONDS} 秒待っても動き出しません(応答した版: ${version:-なし})"
+    [[ -n $waiting ]] && printf '  まだのサービス: %s\n' "$waiting"
+    return 1
+  fi
+  if [[ -n ${ACS_VERIFY_OPTIONAL// /} ]]; then
+    waiting=$(services_not_ready "$ACS_VERIFY_OPTIONAL")
+    [[ -n $waiting ]] && printf '%s 動いていないサービスがあります(なくても動くので続けます): %s\n' "$(now)" "$waiting"
+  fi
+  ((ACS_VERIFY_AGENT_SECONDS > 0)) || return 0
+  wait_agent
+}
+
+case ${1-} in
+  prepare) do_prepare ;;
+  host) do_host ;;
+  up) do_up ;;
+  verify) do_verify ;;
+  *)
+    echo "使い方: install prepare | host | up | verify" >&2
+    exit 2
+    ;;
+esac

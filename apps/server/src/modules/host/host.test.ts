@@ -137,6 +137,31 @@ describe("acs-host とのファイルのやり取り", () => {
     expect(await readdir(join(dir, "requests"))).toEqual([]);
   });
 
+  test("更新の進み具合を読む。2.0 の acs-host が書いたもの(rebootRequired なし)も読める", async () => {
+    const agent = createFileAgent(dir);
+    expect(await agent.readUpdate()).toBeNull();
+    const run = {
+      state: "succeeded",
+      step: "done",
+      from: "2.0.1",
+      to: "2.0.2",
+      startedAt: "a",
+      finishedAt: "b",
+      reason: null,
+      backup: null,
+    } as const;
+    await writeFile(join(dir, "state/update.json"), JSON.stringify(run));
+    expect(await agent.readUpdate()).toEqual({ ...run, rebootRequired: false });
+    await writeFile(
+      join(dir, "state/update.json"),
+      JSON.stringify({ ...run, step: "verify", state: "running", rebootRequired: true }),
+    );
+    expect(await agent.readUpdate()).toMatchObject({ step: "verify", rebootRequired: true });
+    // 知らない段階は読まない
+    await writeFile(join(dir, "state/update.json"), JSON.stringify({ ...run, step: "dance" }));
+    expect(await agent.readUpdate()).toBeNull();
+  });
+
   test("本物の acs-host と、ping と音量をやり取りできる", async () => {
     // acs-host.path の代わりに、依頼が置かれたら acs-host process を動かす
     const stubs = join(dir, "stubs");
@@ -316,14 +341,22 @@ describe("本体の操作(サービス)", () => {
     service.start();
     await service.checkReleases();
     await service.startUpdate();
-    const base = { from: "2.0.0", to: "2.1.0", startedAt: "x", reason: null, backup: "b" };
-    agent.update = { ...base, state: "running", step: "pull", finishedAt: null };
+    expect(service.status().update).toMatchObject({ step: "fetch", rebootRequired: false });
+    const base = {
+      from: "2.0.0",
+      to: "2.1.0",
+      startedAt: "x",
+      reason: null,
+      backup: "b",
+      rebootRequired: false,
+    };
+    agent.update = { ...base, state: "running", step: "prepare", finishedAt: null };
     await Bun.sleep(40);
-    expect(service.status().update?.step).toBe("pull");
+    expect(service.status().update?.step).toBe("prepare");
     agent.update = { ...base, state: "succeeded", step: "done", finishedAt: "y" };
     await Bun.sleep(40);
     expect(service.status().update?.state).toBe("succeeded");
-    expect(events.some((s) => s.update?.step === "pull")).toBe(true);
+    expect(events.some((s) => s.update?.step === "prepare")).toBe(true);
     service.stop();
   });
 

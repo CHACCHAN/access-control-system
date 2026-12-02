@@ -1,6 +1,6 @@
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { HostLogSource, HostUpdateRun } from "@acs/contracts";
+import { HOST_UPDATE_STEPS, type HostLogSource, type HostUpdateRun } from "@acs/contracts";
 import { z } from "zod";
 
 /**
@@ -26,14 +26,16 @@ export type AgentReply = z.infer<typeof replySchema>;
 
 const updateSchema = z.object({
   state: z.enum(["running", "succeeded", "failed", "rolledBack"]),
-  step: z.enum(["backup", "pull", "restart", "health", "rollback", "done"]),
+  step: z.enum(HOST_UPDATE_STEPS),
   from: z.string(),
   to: z.string(),
   startedAt: z.string(),
   finishedAt: z.string().nullable(),
   reason: z.string().nullable(),
   backup: z.string().nullable(),
-}) satisfies z.ZodType<HostUpdateRun>;
+  // 2.0 の acs-host は書かない
+  rebootRequired: z.boolean().default(false),
+}) satisfies z.ZodType<HostUpdateRun, unknown>;
 
 const volumeSchema = z.object({ percent: z.number().int().min(0).max(100), at: z.string() });
 
@@ -43,7 +45,7 @@ const ARG_PATTERNS: Record<HostAction, RegExp | null> = {
   reboot: null,
   poweroff: null,
   volume: /^(100|[1-9]?[0-9])$/,
-  logs: /^(app|postgres|voicevox|kiosk|chromium|sway|system)\.[1-9][0-9]{0,3}$/,
+  logs: /^(app|postgres|voicevox|redis|llm|kiosk|chromium|sway|system)\.[1-9][0-9]{0,3}$/,
   update: /^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$/,
 };
 

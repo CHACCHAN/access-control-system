@@ -1,0 +1,11 @@
+#!/bin/sh
+# acs-compose: 動かしている版(/srv/acs/current)の docker compose。install が /usr/local/bin/acs-compose に置く。
+# 例: acs-compose ps、acs-compose logs -f app、acs-compose restart app
+# データと .env は shared/、compose.yaml と ACS_VERSION(release.env)は版のディレクトリのものを使う
+set -eu
+if [ -r /etc/acs/host.env ]; then
+  . /etc/acs/host.env
+fi
+root=${ACS_ROOT:-/srv/acs}
+exec docker compose --project-directory "$root/shared" --env-file "$root/shared/.env" \
+  --env-file "$root/current/release.env" -f "$root/current/compose.yaml" "$@"
