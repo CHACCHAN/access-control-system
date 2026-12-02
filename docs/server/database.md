@@ -9,7 +9,7 @@
 - 設定は初期値から変更した項目だけを保存し、変更のたびに履歴を残す。初期値はコード(`packages/contracts/src/settings/sections.ts`)が持つ。
 - 在室状態を変えるたびに、変更の履歴を `attendance_events` に残す。
 - 顔は画像ではなく、512 次元の顔ベクトル(長さ 1 にそろえたもの)だけを保存する。
-- Redis は開発環境で起動しているが、サーバーはまだ使っていない。
+- Redis には、作り置きのセリフと音声だけを置く(消えても作り直すだけなので、退避しない)。
 - 上流 API のメンバーは `members` にミラーし、上流への送信は `upstream_jobs`(送信キュー)に積んでから送る(→ [上流 API との連携](upstream.md))。ログのテーブルは未実装である(→ [設計方針](../overview/design-plan.md))。
 
 開発環境(`.devcontainer/compose.yaml`)の PostgreSQL は `postgres:18.7` イメージで、データは `.devcontainer/data/postgres` に bind している(git の対象外)。接続先はサーバーの環境変数 `DATABASE_URL`(→ [サーバーのモジュール](modules.md) の環境変数の節)。
@@ -226,9 +226,16 @@ LIMIT 20;
 
 ## Redis
 
-**今は使っていない。** 開発環境の compose は `redis:8.12.0` を起動し(データは `.devcontainer/data/redis`)、workspace に `REDIS_URL=redis://redis:6379` を渡しているが、サーバーの `apps/server/src/lib/env.ts` は `REDIS_URL` を読まず、Redis のクライアントも依存関係にない。読み上げの音声のキャッシュもサーバーのメモリに持っている。
+作り置きのセリフと音声だけに使う(→ [セリフの作り置き](../audio/lines.md) の「置き場所」)。サーバーは env の `REDIS_URL` があれば Bun の `RedisClient` でつなぎ、なければ app のメモリに置く。開発環境では compose の `redis:8.12.0`(データは `.devcontainer/data/redis`)、本番では `prod/compose.yaml` の `redis`(データは `prod/data/redis`、`127.0.0.1:6379`)を使う。
 
-送信キューのジョブを積んだときに送信処理を起こすのは、Redis の pub/sub ではなくプロセス内のイベントバス(`upstream.enqueued`)にした(キオスクは 1 台・1 プロセスのため)。一時的な状態やキャッシュに要るようになったら使う。
+| キー                                     | 型       | 中身                                                                 |
+| ---------------------------------------- | -------- | -------------------------------------------------------------------- |
+| `acs:lines`                              | ハッシュ | フィールド `<メンバーの ID>:<状態>`、値はセリフの JSON(`StoredLine`) |
+| `acs:lines:audio:<メンバーの ID>:<状態>` | 文字列   | そのセリフの音声(WAV のバイト列)                                     |
+
+- Redis は消えても作り直すだけなので、DB の退避には入れない。読み上げの音声のキャッシュ(`tts.cacheEntries`)は今もサーバーのメモリに持つ。
+
+送信キューのジョブを積んだときに送信処理を起こすのは、Redis の pub/sub ではなくプロセス内のイベントバス(`upstream.enqueued`)にした(キオスクは 1 台・1 プロセスのため)。Redis の pub/sub は使っていない。
 
 ## まだないテーブル
 

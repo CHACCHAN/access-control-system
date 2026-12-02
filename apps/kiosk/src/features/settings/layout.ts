@@ -28,7 +28,10 @@ export interface LayoutPage {
   description?: string;
   groups: LayoutGroup[];
   /** 項目の上(top)と下(bottom)に出す、いまの様子や操作の欄 */
-  panels?: { top?: "upstream" | "update" | "power"; bottom?: "about" | "logs" };
+  panels?: {
+    top?: "upstream" | "update" | "power" | "lines" | "topics";
+    bottom?: "about" | "logs";
+  };
 }
 
 export interface LayoutCategory {
@@ -51,7 +54,7 @@ const fromSection = (
 
 export const settingsLayout: LayoutCategory[] = [
   {
-    title: "認識と操作",
+    title: "認識",
     pages: [
       fromSection("recognition", [
         {
@@ -120,16 +123,25 @@ export const settingsLayout: LayoutCategory[] = [
           keys: ["registration.idleTimeoutSeconds", "registration.doneReturnSeconds"],
         },
       ]),
-      fromSection("memberSheet", [
+      fromSection("camera", [{ keys: ["camera.resolution"], advanced: ["camera.retrySeconds"] }]),
+      fromSection("vision", [
+        { title: "顔の見つけ方", keys: ["vision.detectionSize", "vision.detectionScore"] },
+        { title: "動かし方", keys: ["vision.threads", "vision.restartSeconds"] },
         {
-          keys: ["memberSheet.enabled", "memberSheet.allowEdit", "memberSheet.timeoutSeconds"],
-          enabledBy: "memberSheet.enabled",
+          title: "モデルの取得",
+          keys: [],
+          advanced: [
+            "vision.modelArchiveUrl",
+            "vision.palmModelUrl",
+            "vision.handposeModelUrl",
+            "vision.downloadRetrySeconds",
+          ],
         },
       ]),
     ],
   },
   {
-    title: "見た目と音",
+    title: "画面",
     pages: [
       fromSection("appearance", [
         {
@@ -175,6 +187,17 @@ export const settingsLayout: LayoutCategory[] = [
         },
         { title: "人がいるかの見分け方", keys: [], advanced: ["display.wakeFaceRatio"] },
       ]),
+      fromSection("memberSheet", [
+        {
+          keys: ["memberSheet.enabled", "memberSheet.allowEdit", "memberSheet.timeoutSeconds"],
+          enabledBy: "memberSheet.enabled",
+        },
+      ]),
+    ],
+  },
+  {
+    title: "声と音",
+    pages: [
       fromSection("sound", [
         {
           keys: ["sound.enabled", "sound.volume", "sound.tapEnabled"],
@@ -203,6 +226,66 @@ export const settingsLayout: LayoutCategory[] = [
         },
         { title: "読み上げる文", keys: ["tts.phrases"], enabledBy: "tts.enabled" },
       ]),
+      fromSection(
+        "lines",
+        [
+          { keys: ["lines.enabled", "lines.model"], enabledBy: "lines.enabled" },
+          {
+            title: "いつ作るか",
+            keys: ["lines.idleOnly", "lines.idleAfterSeconds", "lines.maxAgeMinutes"],
+            enabledBy: "lines.enabled",
+          },
+          {
+            title: "話題にふれる割合",
+            keys: ["lines.weatherPercent", "lines.newsPercent"],
+            enabledBy: "lines.enabled",
+          },
+          {
+            title: "セリフの中身",
+            keys: ["lines.situations", "lines.maxLength", "lines.systemPrompt"],
+            advanced: ["lines.userPrompt"],
+            enabledBy: "lines.enabled",
+          },
+          {
+            title: "LLM の動かし方",
+            keys: [],
+            advanced: [
+              "lines.temperature",
+              "lines.topP",
+              "lines.maxTokens",
+              "lines.timeoutSeconds",
+              "lines.retrySeconds",
+            ],
+            enabledBy: "lines.enabled",
+          },
+        ],
+        { panels: { top: "lines" } },
+      ),
+      fromSection(
+        "topics",
+        [
+          {
+            title: "天気",
+            keys: [
+              "topics.weatherPlace",
+              "topics.latitude",
+              "topics.longitude",
+              "topics.weatherNow",
+              "topics.weatherToday",
+              "topics.weatherRain",
+              "topics.weatherTomorrow",
+            ],
+            advanced: ["topics.weatherRefreshMinutes", "topics.weatherApiUrl"],
+          },
+          {
+            title: "ニュース",
+            keys: ["topics.newsFeeds", "topics.newsExclude", "topics.newsMaxAgeHours"],
+            advanced: ["topics.newsRefreshMinutes"],
+          },
+          { title: "取りに行くとき", keys: [], advanced: ["topics.timeoutSeconds"] },
+        ],
+        { panels: { top: "topics" } },
+      ),
     ],
   },
   {
@@ -437,21 +520,6 @@ export const settingsLayout: LayoutCategory[] = [
         ],
         { panels: { top: "upstream" } },
       ),
-      fromSection("camera", [{ keys: ["camera.resolution"], advanced: ["camera.retrySeconds"] }]),
-      fromSection("vision", [
-        { title: "顔の見つけ方", keys: ["vision.detectionSize", "vision.detectionScore"] },
-        { title: "動かし方", keys: ["vision.threads", "vision.restartSeconds"] },
-        {
-          title: "モデルの取得",
-          keys: [],
-          advanced: [
-            "vision.modelArchiveUrl",
-            "vision.palmModelUrl",
-            "vision.handposeModelUrl",
-            "vision.downloadRetrySeconds",
-          ],
-        },
-      ]),
       {
         id: "machine",
         title: "キオスク本体",

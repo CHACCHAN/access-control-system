@@ -9,6 +9,8 @@ import { ConfirmScene } from "../features/confirm/ConfirmScene";
 import { ScreenDimmer } from "../features/display/ScreenDimmer";
 import { useScreenIdle } from "../features/display/useScreenIdle";
 import { useGesture } from "../features/gesture/useGesture";
+import { usePresenceReport } from "../features/lines/presence";
+import { speakLine } from "../features/lines/speakLine";
 import { MemberBoard } from "../features/members/MemberBoard";
 import { MemberSheet } from "../features/members/MemberSheet";
 import { useMembers } from "../features/members/MembersProvider";
@@ -112,7 +114,14 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
   }, [sheetEnabled]);
 
   // 人がいないときに暗くする・消す。本人確認やメンバーの操作の画面を出している間は人がいるとみなす
-  const screen = useScreenIdle(settings.display, confirming !== null || sheetId !== null);
+  const busy = confirming !== null || sheetId !== null;
+  // 人がいる間は、サーバーにセリフを作らせない(顔認識と CPU を取り合わないように)
+  const reportPresence = usePresenceReport({
+    enabled: settings.lines.enabled && settings.tts.enabled,
+    idleAfterSeconds: settings.lines.idleAfterSeconds,
+    busy,
+  });
+  const screen = useScreenIdle(settings.display, busy, reportPresence);
   const screenOff = screen.state === "off";
 
   // 手の形は、本人確認の最中で、手のモデルを読み込めているときだけ判定する
@@ -181,7 +190,16 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
     setSheetId(null);
     if (settings.tts.enabled) {
       const text = fill(settings.tts.phrases[status], { name: member.name }).trim();
-      if (text) speak(text).catch((error) => console.warn("[tts] 読み上げられませんでした", error));
+      const warn = (error: unknown) => console.warn("[tts] 読み上げられませんでした", error);
+      if (text && settings.lines.enabled) {
+        // 作り置きのセリフ(なければサーバーが「読み上げ」の文を読む)。サーバーに頼めなければ、ここで文を読む
+        speakLine(member.id, status).catch((error) => {
+          console.warn("[lines] セリフを読み上げられませんでした", error);
+          speak(text).catch(warn);
+        });
+      } else if (text) {
+        speak(text).catch(warn);
+      }
     }
     // 記録できなかったときは、画面の下にお知らせを出す(選んだ人が気づけるように)
     const failed = (reason: unknown) => {

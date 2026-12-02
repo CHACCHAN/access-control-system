@@ -9,16 +9,17 @@ const MOVE_THROTTLE_MS = 500;
  * - 画面に触れる・キーを押す・ホイールを回す・指(マウス)を動かすと、人がいたとみなす
  * - 顔が映ったときは、呼ぶ側が wake() を呼ぶ
  * - busy の間(本人確認やメンバーの操作の画面を出している間)は、ずっと人がいるとみなす
+ * - 人がいたときは onActive も呼ぶ(セリフを作るのを止めるため、サーバーに知らせる)
  *
  * 待ち受けの画面を出している間だけ使う(ほかの画面に移ると数え直す)。
  */
-export function useScreenIdle(settings: IdleSettings, busy: boolean) {
+export function useScreenIdle(settings: IdleSettings, busy: boolean, onActive?: () => void) {
   const [state, setState] = useState<ScreenState>("on");
   /** 最後に人がいた時刻(Date.now() の値) */
   const lastActive = useRef(Date.now());
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const live = useRef({ settings, busy });
-  live.current = { settings, busy };
+  const live = useRef({ settings, busy, onActive });
+  live.current = { settings, busy, onActive };
 
   /** いまの状態を決め、次に変わるときに決め直す予約を入れる */
   const update = useCallback(() => {
@@ -38,6 +39,7 @@ export function useScreenIdle(settings: IdleSettings, busy: boolean) {
   /** 人がいた。暗くしていれば戻し、数え直す */
   const wake = useCallback(() => {
     lastActive.current = Date.now();
+    live.current.onActive?.();
     update();
   }, [update]);
 

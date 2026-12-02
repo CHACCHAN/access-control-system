@@ -2,7 +2,7 @@
 
 ## 概要
 
-開発は VS Code の Dev Containers で行う。`.devcontainer/` の compose が、作業用のコンテナ(`workspace`)と PostgreSQL・Redis・VOICEVOX を立ち上げ、VS Code は `workspace` に接続する。ブラウザはホストのものを使い、VS Code が転送した `localhost:5173` を開く。
+開発は VS Code の Dev Containers で行う。`.devcontainer/` の compose が、作業用のコンテナ(`workspace`)と PostgreSQL・Redis・VOICEVOX・llm を立ち上げ、VS Code は `workspace` に接続する。ブラウザはホストのものを使い、VS Code が転送した `localhost:5173` を開く。
 
 リポジトリは Bun workspaces のモノレポで、`apps/server`(Bun + Hono + Prisma)、`apps/kiosk`(React + Vite)、`packages/contracts`(zod スキーマ)、`packages/vision`(推論)からなる。全体の構成は [全体構成](../overview/architecture.md) を参照。
 
@@ -25,7 +25,8 @@ flowchart LR
       Models[("MODELS_DIR<br/>.devcontainer/data/models")]
     end
     PG[("postgres:18.7")]
-    Redis[("redis:8.12.0<br/>まだ使っていない")]
+    Redis[("redis:8.12.0<br/>作り置きのセリフ")]
+    LLM["llm<br/>llama-server"]
     VV["voicevox<br/>cpu-0.26.2"]
   end
   Net["GitHub<br/>InsightFace・OpenCV Zoo"]
@@ -33,6 +34,8 @@ flowchart LR
   Vite -->|"/api(HTTP と WebSocket)"| Hono
   Hono --> PG
   Hono --> VV
+  Hono --> Redis
+  Hono --> LLM
   Hono --> Models
   Hono -.->|"モデルがないときだけ取得"| Net
 ```
@@ -41,7 +44,7 @@ flowchart LR
 
 | 項目             | 値                                                                                                                                                           |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| compose          | `compose.yaml`。接続先は `workspace`、立ち上げるのは `workspace`・`postgres`・`redis`・`voicevox`                                                            |
+| compose          | `compose.yaml`。接続先は `workspace`、立ち上げるのは `workspace`・`postgres`・`redis`・`voicevox`・`llm`                                                     |
 | 作業ディレクトリ | `/access-control-system`(`/workspaces/...` ではなく、ルート直下に置く)                                                                                       |
 | ユーザー         | `vscode`。ホストの uid に合わせる(`updateRemoteUserUID`)                                                                                                     |
 | 閉じたとき       | compose ごと止める(`shutdownAction: stopCompose`)                                                                                                            |
@@ -55,14 +58,15 @@ flowchart LR
 
 `.devcontainer/compose.yaml`(プロジェクト名 `acs-dev`)。どのサービスもポートをホストに公開しない。ホストから触れるのは VS Code が転送する 5173 と 3000 だけである。
 
-| サービス    | イメージ                              | 内容                                                                                                                                                                                     |
-| ----------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspace` | `.devcontainer/Dockerfile` でビルド   | 作業用。`sleep infinity` で待ち、VS Code が接続する。env で `DATABASE_URL`・`REDIS_URL`・`VOICEVOX_URL`・`MODELS_DIR` を渡す。`postgres` と `redis` のヘルスチェックが通ってから起動する |
-| `postgres`  | `postgres:18.7`                       | ユーザー・パスワード・DB 名はすべて `acs`。`pg_isready` で 5 秒ごとにヘルスチェックする                                                                                                  |
-| `redis`     | `redis:8.12.0`                        | `redis-cli ping` で 5 秒ごとにヘルスチェックする。**今のコードは Redis を使っていない**(`REDIS_URL` は渡しているが、サーバーの env は読まない)                                           |
-| `voicevox`  | `voicevox/voicevox_engine:cpu-0.26.2` | 読み上げ用の VOICEVOX Engine(CPU 版)。compose のネットワークの中で `http://voicevox:50021` として使う                                                                                    |
+| サービス    | イメージ                                   | 内容                                                                                                                                                                                                |
+| ----------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace` | `.devcontainer/Dockerfile` でビルド        | 作業用。`sleep infinity` で待ち、VS Code が接続する。env で `DATABASE_URL`・`REDIS_URL`・`VOICEVOX_URL`・`LLM_URL`・`MODELS_DIR` を渡す。`postgres` と `redis` のヘルスチェックが通ってから起動する |
+| `postgres`  | `postgres:18.7`                            | ユーザー・パスワード・DB 名はすべて `acs`。`pg_isready` で 5 秒ごとにヘルスチェックする                                                                                                             |
+| `redis`     | `redis:8.12.0`                             | 作り置きのセリフと音声を置く(→ [セリフの作り置き](../audio/lines.md))。`redis-cli ping` で 5 秒ごとにヘルスチェックする                                                                             |
+| `llm`       | `ghcr.io/ggml-org/llama.cpp:server-v1.1.0` | セリフを作る llama-server(CPU)。モデルを決めずに起動し、設定の「セリフを作る」をオンにしたときだけ app がモデルを取得させる(`.devcontainer/data/llm` に置く)。`http://llm:8080`                     |
+| `voicevox`  | `voicevox/voicevox_engine:cpu-0.26.2`      | 読み上げ用の VOICEVOX Engine(CPU 版)。compose のネットワークの中で `http://voicevox:50021` として使う                                                                                               |
 
-compose の冒頭に「イメージのバージョンは `prod/compose.yaml` とそろえること」とある。postgres と voicevox のタグを変えるときは、本番の compose も同じ変更で直す(→ [本番機の導入と運用](production.md))。本番には Redis を入れていない。
+compose の冒頭に「イメージのバージョンは `prod/compose.yaml` とそろえること」とある。postgres・redis・voicevox・llm のタグを変えるときは、本番の compose も同じ変更で直す(→ [本番機の導入と運用](production.md))。
 
 ### bind mount
 
@@ -73,6 +77,7 @@ compose の冒頭に「イメージのバージョンは `prod/compose.yaml` と
 | リポジトリのルート             | `workspace` の `/access-control-system` | ソース一式。`node_modules` もここに入る                                                                                          |
 | `.devcontainer/data/postgres`  | `postgres` の `/var/lib/postgresql`     | DB のファイル。PostgreSQL 18 以降のイメージは `18/docker` の下に置く。コンテナの root などが持ち主で、作業ユーザーからは読めない |
 | `.devcontainer/data/redis`     | `redis` の `/data`                      | Redis の永続化ファイル                                                                                                           |
+| `.devcontainer/data/llm`       | `llm` の `/models`                      | llama-server が取得したモデル(GGUF、1 GB ほど)                                                                                   |
 | `.devcontainer/data/models`    | (`workspace` から見えるディレクトリ)    | 顔と手のモデル(ONNX)。`MODELS_DIR` がここを指す                                                                                  |
 
 `.devcontainer/data/postgres` を消すと DB が空になり、登録した顔もすべて消える。消さないこと。
@@ -141,14 +146,15 @@ compose の冒頭に「イメージのバージョンは `prod/compose.yaml` と
 | `APP_VERSION`    | `dev`                    | (既定値)                                           | `GET /api/health` と `/api/about` が返すバージョン。`dev` ならルートの `package.json` の `version`                  |
 | `MODELS_DIR`     | `data/models`            | `/access-control-system/.devcontainer/data/models` | モデルを置くディレクトリ。相対パスはサーバーの作業ディレクトリ(`bun run dev` なら `apps/server`)から数える          |
 | `VOICEVOX_URL`   | `http://localhost:50021` | `http://voicevox:50021`                            | VOICEVOX Engine の URL                                                                                              |
+| `LLM_URL`        | `http://localhost:8080`  | `http://llm:8080`                                  | セリフを作る llama-server の URL                                                                                    |
+| `REDIS_URL`      | なし                     | `redis://redis:6379`                               | 作り置きのセリフと音声を置く Redis。なければ app のメモリに置く                                                     |
 | `KIOSK_DIST_DIR` | なし                     | (指定しない)                                       | ビルドしたキオスクの画面の場所。指定すると app が画面も配信する(本番用)                                             |
 
 サーバー以外が読む env:
 
-| 名前               | 既定値                  | 読む所                      | 内容                                                   |
-| ------------------ | ----------------------- | --------------------------- | ------------------------------------------------------ |
-| `API_PROXY_TARGET` | `http://localhost:3000` | `apps/kiosk/vite.config.ts` | Vite が `/api` を中継する先                            |
-| `REDIS_URL`        | —                       | (どこも読まない)            | compose が `redis://redis:6379` を渡しているが、未使用 |
+| 名前               | 既定値                  | 読む所                      | 内容                        |
+| ------------------ | ----------------------- | --------------------------- | --------------------------- |
+| `API_PROXY_TARGET` | `http://localhost:3000` | `apps/kiosk/vite.config.ts` | Vite が `/api` を中継する先 |
 
 `.env` ファイルは使っていない(`.gitignore` で除外し、`.env.example` だけを許している)。
 
@@ -160,6 +166,7 @@ compose の冒頭に「イメージのバージョンは `prod/compose.yaml` と
 | 3000   | Hono(API と WebSocket) | VS Code の転送で `localhost:3000` | `localhost:3000` |
 | 5432   | PostgreSQL             | 届かない                          | `postgres:5432`  |
 | 6379   | Redis                  | 届かない                          | `redis:6379`     |
+| 8080   | llm(llama-server)      | 届かない                          | `llm:8080`       |
 | 50021  | VOICEVOX Engine        | 届かない                          | `voicevox:50021` |
 
 - ブラウザは 5173 だけを開く。Vite が `/api` で始まるリクエストを `API_PROXY_TARGET`(既定は `http://localhost:3000`)へ中継する。`ws: true` なので、WebSocket(`/api/events`)も同じ経路で中継される。`localhost:3000` を直接開いても API しかない。

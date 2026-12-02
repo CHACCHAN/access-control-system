@@ -4,7 +4,7 @@
 
 本番機(iMac 2012、i7-3770)を、何も入っていない状態から Debian 13 のキオスク端末に仕上げる手順と、入れたあとの更新・退避・障害対応の手順をまとめる。
 
-本番機では、サーバー側(app・PostgreSQL・VOICEVOX)を Docker Compose で動かし、画面はホストの Chromium が Sway の上で全画面に出す。使うファイルはすべてリポジトリの `prod/` にある。設計の理由は [設計方針と今後の計画](../overview/design-plan.md) の「本番機の構成」を参照。
+本番機では、サーバー側(app・PostgreSQL・Redis・VOICEVOX・llm)を Docker Compose で動かし、画面はホストの Chromium が Sway の上で全画面に出す。使うファイルはすべてリポジトリの `prod/` にある。設計の理由は [設計方針と今後の計画](../overview/design-plan.md) の「本番機の構成」を参照。
 
 ```mermaid
 flowchart TB
@@ -21,28 +21,30 @@ flowchart TB
   Compose --> App["app :3000<br/>(ホストのネットワーク)"]
   App --> PG[("postgres<br/>127.0.0.1:5432")]
   App --> VV["voicevox<br/>127.0.0.1:50021"]
+  App --> RD[("redis<br/>127.0.0.1:6379")]
+  App --> LLM["llm<br/>127.0.0.1:8080"]
   Chromium --> App
 ```
 
 ## `prod/` の中身
 
-| ファイル                    | 置き場所(本番機)                                          | 役割                                                                                                |
-| --------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `compose.yaml`              | `/opt/acs/prod/compose.yaml`(リポジトリのまま使う)        | app・postgres・voicevox。app のイメージのタグは `.env` の `ACS_VERSION` で決まる                    |
-| `.env.example`              | `/opt/acs/prod/.env` にコピーして書く                     | PostgreSQL のパスワード、時刻帯、動かす app のバージョン(`ACS_VERSION`)                             |
-| `Dockerfile`                | (本番機では使わない)                                      | app のイメージ。GitHub のリリースで `.github/workflows/release.yaml` がビルドして GHCR に push する |
-| `entrypoint.sh`             | (イメージの中)                                            | マイグレーション(`prisma migrate deploy`)を流してからサーバーを起動する                             |
-| `host/sway.config`          | `/etc/acs/sway.config`                                    | キオスク用の Sway の設定。バー・枠・キーバインドなし、カーソルを隠す、`acs-kiosk` を起動する        |
-| `host/acs-kiosk`            | `/usr/local/bin/acs-kiosk`                                | app が応答するまで待ってから Chromium をキオスクモードで開く。閉じたり落ちたりしたら開き直す        |
-| `host/chromium-policy.json` | `/etc/chromium/policies/managed/acs-kiosk.json`           | カメラの許可を聞かない、自動再生を許す、翻訳・パスワード保存・ダウンロード・開発者ツールを止める    |
-| `host/kiosk.bash_profile`   | `/home/kiosk/.bash_profile`                               | tty1 に自動ログインしたときだけ Sway を起動する                                                     |
-| `host/autologin.conf`       | `/etc/systemd/system/getty@tty1.service.d/autologin.conf` | tty1 に kiosk ユーザーで自動ログインする                                                            |
-| `host/acs-host`             | `/usr/local/libexec/acs-host`                             | 設定画面からの更新・再起動・電源オフ・音量・ログを、root で行う(→ [host-agent.md](host-agent.md))   |
-| `host/acs-host.path`        | `/etc/systemd/system/acs-host.path`                       | 依頼のフォルダ(`data/host/requests`)にファイルが置かれたら `acs-host.service` を動かす              |
-| `host/acs-host.service`     | `/etc/systemd/system/acs-host.service`                    | `acs-host process` を動かす                                                                         |
-| `host/acs-host.env`         | `/etc/acs/host.env`                                       | acs-host の設定(compose の場所、kiosk ユーザー、更新を待つ秒数など)                                 |
+| ファイル                    | 置き場所(本番機)                                          | 役割                                                                                                     |
+| --------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `compose.yaml`              | `/opt/acs/prod/compose.yaml`(リポジトリのまま使う)        | app・postgres・redis・voicevox・llm。app のイメージのタグは `.env` の `ACS_VERSION` で決まる             |
+| `.env.example`              | `/opt/acs/prod/.env` にコピーして書く                     | PostgreSQL のパスワード、時刻帯、LLM のスレッド数(`LLM_THREADS`)、動かす app のバージョン(`ACS_VERSION`) |
+| `Dockerfile`                | (本番機では使わない)                                      | app のイメージ。GitHub のリリースで `.github/workflows/release.yaml` がビルドして GHCR に push する      |
+| `entrypoint.sh`             | (イメージの中)                                            | マイグレーション(`prisma migrate deploy`)を流してからサーバーを起動する                                  |
+| `host/sway.config`          | `/etc/acs/sway.config`                                    | キオスク用の Sway の設定。バー・枠・キーバインドなし、カーソルを隠す、`acs-kiosk` を起動する             |
+| `host/acs-kiosk`            | `/usr/local/bin/acs-kiosk`                                | app が応答するまで待ってから Chromium をキオスクモードで開く。閉じたり落ちたりしたら開き直す             |
+| `host/chromium-policy.json` | `/etc/chromium/policies/managed/acs-kiosk.json`           | カメラの許可を聞かない、自動再生を許す、翻訳・パスワード保存・ダウンロード・開発者ツールを止める         |
+| `host/kiosk.bash_profile`   | `/home/kiosk/.bash_profile`                               | tty1 に自動ログインしたときだけ Sway を起動する                                                          |
+| `host/autologin.conf`       | `/etc/systemd/system/getty@tty1.service.d/autologin.conf` | tty1 に kiosk ユーザーで自動ログインする                                                                 |
+| `host/acs-host`             | `/usr/local/libexec/acs-host`                             | 設定画面からの更新・再起動・電源オフ・音量・ログを、root で行う(→ [host-agent.md](host-agent.md))        |
+| `host/acs-host.path`        | `/etc/systemd/system/acs-host.path`                       | 依頼のフォルダ(`data/host/requests`)にファイルが置かれたら `acs-host.service` を動かす                   |
+| `host/acs-host.service`     | `/etc/systemd/system/acs-host.service`                    | `acs-host process` を動かす                                                                              |
+| `host/acs-host.env`         | `/etc/acs/host.env`                                       | acs-host の設定(compose の場所、kiosk ユーザー、更新を待つ秒数など)                                      |
 
-データは `prod/data/`(`postgres/`・`models/`・`host/`)、DB の退避は `prod/backups/` に置く。どちらも git 管理外。
+データは `prod/data/`(`postgres/`・`models/`・`host/`・`redis/`・`llm/`)、DB の退避は `prod/backups/` に置く。どちらも git 管理外。
 
 ### 待ち受けるアドレス
 
@@ -139,7 +141,7 @@ cp .env.example .env
 chmod 600 .env
 sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
 
-mkdir -p data/postgres data/models backups
+mkdir -p data/postgres data/models data/redis data/llm backups
 # app のコンテナは uid 1000 で動き、ここにモデルを書く
 sudo chown 1000:1000 data/models
 # 本体の操作(acs-host)への依頼と、その返事のフォルダ(→ 6)
@@ -168,7 +170,8 @@ docker compose ps
 
 - 最初の起動では、app がマイグレーションを流し、顔のモデル(InsightFace の buffalo_l、約 289 MB の zip から必要な 3 つ)と手のモデル(約 8 MB)を GitHub から `data/models/` に取る。取得が終わるまで、キオスクのカメラ映像の左下に「顔認識の準備をしています」と出る。進み具合は `curl -s 127.0.0.1:3000/api/vision/models` と `curl -s 127.0.0.1:3000/api/vision/hand-models` で見られる(ログには出ない)。
 - `docker compose ps` で app が `healthy` になれば、サーバー側は動いている。`curl -s 127.0.0.1:3000/api/health` でも確かめられる。
-- 3 つのサービスは `restart: unless-stopped` なので、電源を入れ直すと自動で起動する。
+- どのサービスも `restart: unless-stopped` なので、電源を入れ直すと自動で起動する。
+- llm は、設定の「セリフを作る」をオンにするまで何も取得しない。オンにすると、モデル(1 GB ほど)を Hugging Face から `data/llm/` に取る。進み具合は設定 › 声と音 › セリフの生成の「LLM」の欄に出る(→ [セリフの作り置き](../audio/lines.md))。
 
 > GHCR にまだイメージがないとき(リリース前)は、本番機でビルドもできる。時間はかかる: `docker build -f prod/Dockerfile --build-arg APP_VERSION=<版> -t ghcr.io/chacchan/access-control-system:<版> /opt/acs`。`.env` の `ACS_VERSION` も同じ `<版>` にする。
 
@@ -238,12 +241,13 @@ systemctl status acs-host.path
 
 | 確かめること           | やり方                                                                                                                                                             |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| サービスが動いている   | `docker compose ps` で app と postgres が `healthy`、voicevox が `running`                                                                                         |
-| LAN に出ていない       | `sudo ss -tlnp` で、3000・5432・50021 が `127.0.0.1` だけで待ち受けている(22 の SSH 以外はすべて `127.0.0.1`)                                                      |
+| サービスが動いている   | `docker compose ps` で app・postgres・redis が `healthy`、voicevox と llm が `running`                                                                             |
+| LAN に出ていない       | `sudo ss -tlnp` で、3000・5432・6379・8080・50021 が `127.0.0.1` だけで待ち受けている(22 の SSH 以外はすべて `127.0.0.1`)                                          |
 | バージョン             | 設定 › 更新の「今のバージョン」に、`.env` の `ACS_VERSION` と同じバージョンが出る                                                                                  |
 | 本体の操作             | 設定 › キオスク本体の「本体(acs-host)」が「つながっています」で、「今の音量」に数字が出る。ログの「サーバー」を押すと app のログが出る                             |
 | カメラ                 | 待ち受けの画面にカメラの映像が出る。`ls /dev/video*` でデバイスがあるか                                                                                            |
 | 音                     | 設定 › 読み上げの「この声で聞く」で声が出る。効果音の項目を動かすと試し聞きの音が出る                                                                              |
+| セリフの生成(使うとき) | 設定 › セリフの生成で「セリフを作る」をオンにして保存し、「LLM」が「使えます」になったら「作って聞く」で声が出る                                                   |
 | ステータス行           | 画面の下端に CPU・メモリ・温度と、有線 LAN の IP が出る                                                                                                            |
 | 上流 API               | 設定 › 上流 API に URL と API トークンを入れて保存すると、下の「いまのつながり」に取り込んだ人数と「つながっています」が出る。待ち受けの一覧に上流のメンバーが並ぶ |
 | 顔の登録と認識         | 1 人登録して、カメラの前に立つと本人確認の画面が出る                                                                                                               |
@@ -287,7 +291,9 @@ docker compose up -d app
 
 **`prod/` の変更を取り込む**: 画面からの更新で替わるのは app のイメージだけで、`compose.yaml` や `prod/host/` は替わらない。リリースノートに `prod/` の変更があるときは、`cd /opt/acs && git pull` してから `cd prod && docker compose up -d` する。`prod/host/` のファイルが変わっていたら、[5](#キオスク用のユーザーと設定ファイル) と [6](#6-本体の操作acs-hostを入れる) の `install` をやり直す(`/etc/acs/host.env` を書き換えていたら、上書きする前に控える)。`compose.yaml` は手で書き換えないので `git pull` はぶつからない(`.env` は git の管理外)。
 
-postgres と voicevox のイメージは、必要なときだけ上げる。PostgreSQL のメジャーバージョン(`18.x` の `18`)を上げるときは、データの形が変わるので、退避 → `data/postgres` を空にする → 新しいバージョンで起動 → 戻す、の順で行う。
+> セリフの生成(redis と llm のサービス)を足したバージョンに上げたときは、`git pull` のあとに `mkdir -p data/redis data/llm` してから `docker compose up -d` する。
+
+postgres・redis・voicevox・llm のイメージは、必要なときだけ上げる。PostgreSQL のメジャーバージョン(`18.x` の `18`)を上げるときは、データの形が変わるので、退避 → `data/postgres` を空にする → 新しいバージョンで起動 → 戻す、の順で行う。
 
 ### DB の退避と戻し方
 
@@ -326,6 +332,7 @@ docker compose up -d app
 | ------------------------------------------- | --------------------------------------------------------------- |
 | app(マイグレーション、モデルの取得、エラー) | `docker compose logs -f app`(各サービス 10 MB × 3 まで残す)     |
 | PostgreSQL・VOICEVOX                        | `docker compose logs postgres` / `docker compose logs voicevox` |
+| LLM(モデルの取得・読み込み)                 | `docker compose logs llm`                                       |
 | Chromium の開き直し                         | `/home/kiosk/.local/state/acs/kiosk.log`                        |
 | Chromium・Sway の出力                       | `/home/kiosk/.local/state/acs/chromium.log`、`sway.log`         |
 | OS                                          | `journalctl -b`                                                 |
@@ -374,6 +381,7 @@ sudo systemctl enable --now acs-power-restore.service
 | カメラが映らない                         | `ls /dev/video*` にデバイスがあるか。内蔵カメラが認識されないときは USB カメラを使う。解像度は設定 › カメラで変えられる                                                                                                                                                                                    |
 | 音が出ない                               | Chromium は PipeWire の既定の出力に鳴らす。`sudo -u kiosk env XDG_RUNTIME_DIR=/run/user/$(id -u kiosk) wpctl status` で出力(Sinks)の `*` が付いたものを確かめ、違えば同じ形で `wpctl set-default <ID>`                                                                                                     |
 | 読み上げだけ出ない                       | `docker compose logs voicevox`。`Illegal instruction` で落ちているなら、その版はこの CPU(AVX2 なし)では動かない。動く版のタグを探して `compose.yaml` を変える                                                                                                                                              |
+| セリフが作られない                       | 設定 › セリフの生成の「いまの様子」と「LLM」に理由が出る。「応答しません」なら `docker compose ps llm` と `docker compose logs llm`(`Illegal instruction` なら、そのイメージはこの CPU で動かない)。「人がいるので待っています」が続くなら、キオスクの前で顔が映り続けていないか                           |
 | 粒子や写真の動きが出ない                 | WebGL が使えていない(nouveau で GPU がブロックされているなど)。カメラの表示は CSS の代わりの表示に切り替わるので、動作には差し支えない。`chromium.log` に GPU のエラーがないか                                                                                                                             |
 | 上流のメンバーが出ない・状態が届かない   | 設定 › 上流 API の「いまのつながり」に理由が出る。「届きません」なら本番機から上流に届くか(`curl -sI <メンバー一覧の URL>`)。Socket.IO が `Unauthorized` なら API トークンを確かめる。上流に断られて止まった送信は、直してから「止めた送信を送り直す」を押す(→ [上流 API との連携](../server/upstream.md)) |
 | 設定画面から本体を操作できない           | [host-agent.md](host-agent.md) の「うまくいかないとき」                                                                                                                                                                                                                                                    |

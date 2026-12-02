@@ -7,6 +7,7 @@ import { atmosphere } from "../features/atmosphere/atmosphere";
 import { ParticleField } from "../features/atmosphere/ParticleField";
 import { CameraNotice } from "../features/camera/CameraNotice";
 import { useCamera } from "../features/camera/useCamera";
+import { usePresenceReport } from "../features/lines/presence";
 import { useMembers } from "../features/members/MembersProvider";
 import { type Member, toMember } from "../features/members/types";
 import { MemberPicker } from "../features/register/MemberPicker";
@@ -119,6 +120,12 @@ export function RegisterPage() {
 
 function Register({ settings }: { settings: Settings }) {
   const navigate = useNavigate();
+  // 登録の画面にいる間は人がいる。サーバーにセリフを作らせない
+  usePresenceReport({
+    enabled: settings.lines.enabled && settings.tts.enabled,
+    idleAfterSeconds: settings.lines.idleAfterSeconds,
+    busy: true,
+  });
   const palette = usePalette();
   const motion = useMotion();
   const { video, state: camera } = useCamera();

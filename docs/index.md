@@ -14,6 +14,7 @@
 | 顔認証       | [face-auth/face-registration.md](face-auth/face-registration.md) | 顔の登録画面と保存                                                     |
 | ジェスチャー | [gesture/gesture-control.md](gesture/gesture-control.md)         | 手の形による状態の変更                                                 |
 | 音声         | [audio/sound-and-speech.md](audio/sound-and-speech.md)           | 効果音の合成と VOICEVOX による読み上げ                                 |
+| 音声         | [audio/lines.md](audio/lines.md)                                 | LLM によるセリフの作り置き、天気とニュースの話題、Redis への保存       |
 | API          | [api/http-api.md](api/http-api.md)                               | HTTP API と WebSocket のイベント                                       |
 | サーバー     | [server/modules.md](server/modules.md)                           | モジュールの作り、イベントバス、env                                    |
 | サーバー     | [server/database.md](server/database.md)                         | テーブル、マイグレーション、設定の保存                                 |

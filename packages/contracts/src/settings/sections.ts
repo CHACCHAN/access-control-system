@@ -1059,6 +1059,225 @@ export const settingsSections = {
     },
   ),
 
+  lines: defineSection(
+    {
+      title: "セリフの生成",
+      description:
+        "読み上げる文を、本番機の LLM(llama.cpp)で人ごと・状態ごとに作り置きする。作れていないときは「読み上げ」の状態ごとの文を使う",
+    },
+    {
+      enabled: z.boolean().default(false).meta({
+        title: "セリフを作る",
+        description:
+          "オンにすると、人がいない間に全員分のセリフを作っておき、使ったら作り直す。モデルは初めてオンにしたときに取得する(1 GB ほど)",
+      }),
+      model: z
+        .string()
+        .trim()
+        .regex(
+          /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$/,
+          "持ち主/リポジトリ:量子化 の形式で入力してください",
+        )
+        .default("LiquidAI/LFM2.5-1.2B-JP-202606-GGUF:Q4_K_M")
+        .meta({
+          title: "モデル",
+          description:
+            "Hugging Face にある GGUF のリポジトリと量子化(例: …-GGUF:Q4_K_M)。変えると、そのモデルを取得してから使う",
+        }),
+      idleOnly: z.boolean().default(true).meta({
+        title: "人がいないときだけ作る",
+        description:
+          "顔認識と CPU を取り合わないよう、待ち受けで人がいない間だけ作る。人が来たら作りかけを止める",
+      }),
+      idleAfterSeconds: z.number().int().min(5).max(600).default(20).meta({
+        title: "人がいないとみなすまでの時間",
+        description: "顔が映らず、画面にも触れられない時間がこれだけ続いたら作り始める",
+        unit: "秒",
+      }),
+      maxAgeMinutes: z.number().int().min(10).max(1440).default(360).meta({
+        title: "作り直すまでの時間",
+        description:
+          "これより古いセリフ(と、前の日に作ったセリフ)は使わずに作り直す(天気やニュースが古くならないように)。それまでは、使ったあとでも、新しいセリフができるまで前のものを使う",
+        unit: "分",
+      }),
+      weatherPercent: z.number().int().min(0).max(100).default(40).meta({
+        title: "天気にふれる割合",
+        description: "1 つ作るたびに、この割合で天気を渡す(「話題」のページで選んだ項目)",
+        unit: "%",
+        ui: "slider",
+        step: 5,
+      }),
+      newsPercent: z.number().int().min(0).max(100).default(30).meta({
+        title: "ニュースにふれる割合",
+        description: "1 つ作るたびに、この割合でニュースの見出しを 1 つ選んで渡す",
+        unit: "%",
+        ui: "slider",
+        step: 5,
+      }),
+      maxLength: z.number().int().min(10).max(TTS_TEXT_MAX_LENGTH).default(60).meta({
+        title: "セリフの長さの上限",
+        description: "名前を入れる前の長さ。超えたものは捨てて作り直す",
+        unit: "文字",
+      }),
+      systemPrompt: z
+        .string()
+        .max(4000)
+        .default(
+          [
+            "あなたは大学の研究室の入口にある受付端末の声です。メンバーが来たとき・少し出かけるとき・帰るときに、短いひとことを読み上げます。",
+            "- 話し言葉で、明るく親しみやすく。少しくすっと笑える言い回しにする",
+            "- 1 文か 2 文。読み上げるので、記号・絵文字・英語・URL は使わない",
+            "- 人の名前を書く所には {name} とだけ書き、1 回だけ使う(例: {name}さん)",
+            "- 天気やニュースが渡されたら、自然に軽くふれる。事故・災害・事件・病気・人の不幸は話題にしない",
+            "- 渡されていない天気・ニュース・予定を作らない",
+            "- 読み上げるのは作ってから数時間後のこともあるので、おはよう・こんばんはなど時間帯のあいさつは使わない",
+          ].join("\n"),
+        )
+        .meta({
+          title: "LLM への指示(システムプロンプト)",
+          description: "セリフの口調と守ること。{name} は名前の置き場所として、そのまま LLM に渡す",
+          ui: "textarea",
+        }),
+      userPrompt: z
+        .string()
+        .max(2000)
+        .superRefine((value, ctx) => {
+          if (!value.includes("{situation}")) {
+            ctx.addIssue({ code: "custom", message: "{situation}(場面)を入れてください" });
+          }
+        })
+        .default(
+          [
+            "場面: {situation}",
+            "日付: {date}",
+            "天気: {weather}",
+            "ニュースの見出し: {news}",
+            "{maxLength} 文字以内で、{name} を 1 回だけ入れたひとことを作ってください。",
+          ].join("\n"),
+        )
+        .meta({
+          title: "1 つ作るときに渡す文",
+          description:
+            "{situation} 場面、{date} 日付(例: 12月3日(木))、{time} 作る時刻、{weather} 天気、{news} ニュースの見出し、{maxLength} 長さの上限に置き換える。天気やニュースを渡さないときは、その行を省く。{name} はそのまま渡す",
+          ui: "textarea",
+        }),
+      situations: statusText(
+        "場面",
+        "状態ごとに、どんな場面のセリフかを LLM に伝える文({situation} に入る)",
+        {
+          present: "研究室に来た人を迎える",
+          away: "少し研究室を出る人を見送る",
+          left: "今日の作業を終えて帰る人をねぎらう",
+        },
+        true,
+        200,
+      ),
+      temperature: z.number().min(0).max(2).default(0.9).meta({
+        title: "ばらつき(temperature)",
+        description: "上げると毎回ちがう言い回しに、下げると落ち着いた言い回しになる",
+        ui: "slider",
+        step: 0.05,
+      }),
+      topP: z.number().min(0.05).max(1).default(0.95).meta({
+        title: "候補の絞り込み(top_p)",
+        ui: "slider",
+        step: 0.05,
+      }),
+      maxTokens: z.number().int().min(16).max(1024).default(160).meta({
+        title: "1 つ作るときのトークンの上限",
+        description: "これを超えたら打ち切る(打ち切ったものは捨てる)",
+      }),
+      timeoutSeconds: z.number().int().min(10).max(600).default(120).meta({
+        title: "1 つ作るのを待つ時間",
+        description: "CPU で作るので、ほかの処理と重なると時間がかかる",
+        unit: "秒",
+      }),
+      retrySeconds: z.number().int().min(10).max(3600).default(60).meta({
+        title: "LLM に届かないときに待つ時間",
+        description: "LLM のサーバーが応答しない・モデルを用意できないときに、次に試すまでの時間",
+        unit: "秒",
+      }),
+    },
+  ),
+
+  topics: defineSection(
+    {
+      title: "話題",
+      description:
+        "セリフに混ぜる天気とニュース。キーの要らない公開の API(Open-Meteo)と RSS から取る。どれだけの割合でふれるかは「セリフの生成」で決める",
+    },
+    {
+      weatherPlace: z.string().trim().max(40).default("習志野").meta({
+        title: "天気の場所の名前",
+        description: "LLM に渡す天気の文で、場所として書く名前",
+      }),
+      latitude: z.number().min(-90).max(90).default(35.68).meta({
+        title: "緯度",
+        description: "天気を取る場所",
+        step: 0.0001,
+      }),
+      longitude: z.number().min(-180).max(180).default(140.03).meta({
+        title: "経度",
+        step: 0.0001,
+      }),
+      weatherNow: z.boolean().default(true).meta({ title: "今の天気と気温" }),
+      weatherToday: z.boolean().default(true).meta({ title: "今日の最高・最低気温" }),
+      weatherRain: z.boolean().default(true).meta({ title: "今日の降水確率" }),
+      weatherTomorrow: z.boolean().default(false).meta({ title: "明日の天気" }),
+      newsFeeds: z
+        .string()
+        .max(4000)
+        .default(
+          [
+            "https://news.yahoo.co.jp/rss/topics/it.xml",
+            "https://news.yahoo.co.jp/rss/topics/science.xml",
+            "https://news.yahoo.co.jp/rss/topics/sports.xml",
+            "https://news.yahoo.co.jp/rss/topics/entertainment.xml",
+          ].join("\n"),
+        )
+        .meta({
+          title: "ニュースの取得元",
+          description:
+            "RSS(または Atom)の URL を 1 行に 1 つ。ここの見出しから 1 つ選んで渡す。空にするとニュースにはふれない。使う前に各サイトの利用条件を確かめること",
+          ui: "textarea",
+        }),
+      newsExclude: z
+        .string()
+        .max(2000)
+        .default(
+          "死, 亡, 事故, 事件, 逮捕, 容疑, 被害, 災害, 地震, 津波, 火災, 噴火, 戦争, 攻撃, 病, 感染, 殺, 虐待, 不祥事, 漏えい, 流出",
+        )
+        .meta({
+          title: "使わない見出しの言葉",
+          description:
+            "この言葉を 1 つでも含む見出しは使わない(笑いにしてはいけない話題を外すため)。カンマか改行で区切る",
+          ui: "textarea",
+        }),
+      newsMaxAgeHours: z.number().int().min(1).max(168).default(24).meta({
+        title: "見出しを使う期間",
+        description: "公開からこれより時間がたった見出しは使わない(公開日時のないものは使う)",
+        unit: "時間",
+      }),
+      weatherRefreshMinutes: z.number().int().min(10).max(720).default(30).meta({
+        title: "天気を取り直す間隔",
+        unit: "分",
+      }),
+      newsRefreshMinutes: z.number().int().min(10).max(720).default(60).meta({
+        title: "ニュースを取り直す間隔",
+        unit: "分",
+      }),
+      weatherApiUrl: z.string().trim().default("https://api.open-meteo.com/v1/forecast").meta({
+        title: "天気の API の URL",
+        description: "Open-Meteo の forecast API。ふつうは変えない",
+        ui: "url",
+      }),
+      timeoutSeconds: z.number().int().min(3).max(120).default(15).meta({
+        title: "天気とニュースの応答を待つ時間",
+        unit: "秒",
+      }),
+    },
+  ),
+
   system: defineSection(
     {
       title: "システム",

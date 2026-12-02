@@ -35,5 +35,8 @@ export function createRealtimeModule(deps: {
   deps.bus.on("host.status", ({ status }) => {
     hub.broadcast({ type: "host.status", status });
   });
+  deps.bus.on("lines.status", ({ status }) => {
+    hub.broadcast({ type: "lines.status", status });
+  });
   return hub;
 }

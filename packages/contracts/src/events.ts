@@ -1,4 +1,5 @@
 import type { HostStatus } from "./host";
+import type { LinesStatus } from "./lines";
 import type { MemberView } from "./members";
 import type { MonitorSample } from "./monitor";
 import type { SettingKey, SettingsSnapshot } from "./settings";
@@ -38,4 +39,9 @@ export type ServerEvent =
       /** キオスク本体の操作(更新・音量・再起動など)の状態が変わった */
       type: "host.status";
       status: HostStatus;
+    }
+  | {
+      /** セリフの作り置きの状態が変わった */
+      type: "lines.status";
+      status: LinesStatus;
     };

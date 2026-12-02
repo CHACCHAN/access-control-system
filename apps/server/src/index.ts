@@ -12,6 +12,7 @@ import { kioskStatic } from "./lib/kiosk-static";
 import { createAttendanceModule } from "./modules/attendance";
 import { createFaceModule } from "./modules/face";
 import { createHostModule } from "./modules/host";
+import { createLinesModule } from "./modules/lines";
 import { createMembersModule } from "./modules/members";
 import { createMonitorModule } from "./modules/monitor";
 import { createRealtimeModule } from "./modules/realtime";
@@ -40,6 +41,16 @@ vision.start();
 const handModels = createHandModelsModule({ settings, bus, dir: env.MODELS_DIR });
 handModels.start();
 const tts = createTtsModule({ settings, bus, baseUrl: env.VOICEVOX_URL });
+// 読み上げるセリフの作り置き(設定 lines.enabled がオフなら何もしない)
+const lines = createLinesModule({
+  settings,
+  bus,
+  members,
+  tts,
+  llmUrl: env.LLM_URL,
+  redisUrl: env.REDIS_URL,
+});
+lines.start();
 
 const version = env.APP_VERSION === "dev" ? rootPackage.version : env.APP_VERSION;
 // キオスク本体の操作(更新・再起動・音量・ログ)。本番機の acs-host に頼む
@@ -69,6 +80,7 @@ const app = createApp({
   vision,
   handModels,
   tts,
+  lines,
   realtime,
   upstream,
   host,

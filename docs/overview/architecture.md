@@ -19,9 +19,9 @@ ACS2.0 は、研究室の入口に置くキオスクで、カメラの前に立�
 | 推論                     | ブラウザの Web Worker で onnxruntime-web(WASM、SIMD、マルチスレッド)。CPU のみ                                 |
 | 顔のモデル               | SCRFD `det_10g`(検出)→ `2d106det`(106 点)→ ArcFace `w600k_r50`(512 次元の顔ベクトル)。InsightFace の buffalo_l |
 | 手のモデル               | MediaPipe の palm detection と handpose(OpenCV Zoo の ONNX 版)                                                 |
-| 読み上げ                 | VOICEVOX Engine(公式コンテナ、CPU 版)                                                                          |
+| 読み上げ                 | VOICEVOX Engine(公式コンテナ、CPU 版)。読み上げるセリフは llama.cpp の llama-server(CPU)で作り置きする         |
 | 効果音                   | Web Audio でその場で合成(音声ファイルなし)                                                                     |
-| データ                   | PostgreSQL(設定・メンバー・顔ベクトル・履歴)。Redis は開発環境に用意しているが、今のコードはまだ使っていない   |
+| データ                   | PostgreSQL(設定・メンバー・顔ベクトル・履歴)。Redis(作り置きのセリフと音声。消えても作り直すだけ)              |
 | lint / format            | Biome                                                                                                          |
 | テスト                   | `bun test`                                                                                                     |
 
@@ -41,10 +41,12 @@ flowchart LR
     API["HTTP API<br/>/api/*"]
     WS["WebSocket<br/>/api/events"]
     Bus["イベントバス"]
-    Mods["モジュール<br/>settings / members / attendance / face<br/>upstream / vision / tts / monitor / realtime"]
+    Mods["モジュール<br/>settings / members / attendance / face<br/>upstream / vision / tts / lines<br/>monitor / host / realtime"]
   end
   PG[(PostgreSQL)]
   VV["VOICEVOX Engine"]
+  LLM["llm<br/>llama-server"]
+  Redis[(Redis)]
   Models[("モデルの置き場所<br/>MODELS_DIR")]
   Net(("インターネット<br/>モデルの取得元"))
   Up["上流 API<br/>HTTP + Socket.IO"]
@@ -59,6 +61,8 @@ flowchart LR
   Bus --- WS
   Mods --> PG
   Mods -- "声の一覧・音声合成" --> VV
+  Mods -- "セリフを作る" --> LLM
+  Mods -- "作り置きのセリフと音声" --> Redis
   Mods -- "初回に取得" --> Net
   Mods --> Models
   Mods <-- "取り込み・送信キュー・通知" --> Up
@@ -73,7 +77,7 @@ flowchart LR
 ## リポジトリ構成
 
 ```
-.devcontainer/        開発環境(workspace + PostgreSQL + Redis + VOICEVOX)。data/ は bind mount の置き場所
+.devcontainer/        開発環境(workspace + PostgreSQL + Redis + VOICEVOX + llm)。data/ は bind mount の置き場所
 apps/
   server/             Bun + Hono + Prisma
     prisma/           schema.prisma と migrations/
@@ -98,19 +102,20 @@ docs/                 この文書群
 
 サーバーはモジュラモノリスで、モジュールごとに `routes`(Hono)/ `service` / `repository`(Prisma)/ `types` に分ける。**モジュール同士は直接 import せず、プロセス内のイベントバスでやり取りする。** 組み立ては `apps/server/src/index.ts` の 1 か所で行う。
 
-| モジュール   | 役割                                                               | 状態     |
-| ------------ | ------------------------------------------------------------------ | -------- |
-| `settings`   | 設定の検証・保存・変更履歴・配信                                   | 実装済み |
-| `members`    | メンバーの一覧・追加・名前の変更・削除・上流の人へのまとめ         | 実装済み |
-| `attendance` | 在室状態の変更と履歴                                               | 実装済み |
-| `face`       | 顔ベクトルの保存と、照合用の一覧(ギャラリー)の配布                 | 実装済み |
-| `upstream`   | 上流 API とのミラー(全件同期)・送信キュー・Socket.IO の通知        | 実装済み |
-| `vision`     | 顔と手のモデルを初回に取得して保存し、キオスクへ配信する           | 実装済み |
-| `tts`        | VOICEVOX への中継(声の一覧と音声合成)とキャッシュ                  | 実装済み |
-| `monitor`    | CPU・メモリ・温度・ネットワーク・上流 API への到達を測って配る     | 実装済み |
-| `realtime`   | キオスクへの WebSocket 配信                                        | 実装済み |
-| `host`       | 本体の更新・再起動・電源オフ・音量・ログ(本番機の acs-host に頼む) | 実装済み |
-| `logs`       | イベントログの保存と表示                                           | 未実装   |
+| モジュール   | 役割                                                                        | 状態     |
+| ------------ | --------------------------------------------------------------------------- | -------- |
+| `settings`   | 設定の検証・保存・変更履歴・配信                                            | 実装済み |
+| `members`    | メンバーの一覧・追加・名前の変更・削除・上流の人へのまとめ                  | 実装済み |
+| `attendance` | 在室状態の変更と履歴                                                        | 実装済み |
+| `face`       | 顔ベクトルの保存と、照合用の一覧(ギャラリー)の配布                          | 実装済み |
+| `upstream`   | 上流 API とのミラー(全件同期)・送信キュー・Socket.IO の通知                 | 実装済み |
+| `vision`     | 顔と手のモデルを初回に取得して保存し、キオスクへ配信する                    | 実装済み |
+| `tts`        | VOICEVOX への中継(声の一覧と音声合成)とキャッシュ                           | 実装済み |
+| `lines`      | LLM によるセリフの作り置き(天気・ニュースの話題、音声も作って Redis に置く) | 実装済み |
+| `monitor`    | CPU・メモリ・温度・ネットワーク・上流 API への到達を測って配る              | 実装済み |
+| `realtime`   | キオスクへの WebSocket 配信                                                 | 実装済み |
+| `host`       | 本体の更新・再起動・電源オフ・音量・ログ(本番機の acs-host に頼む)          | 実装済み |
+| `logs`       | イベントログの保存と表示                                                    | 未実装   |
 
 イベントバスに流れるイベントは次のとおり。`realtime` がこれを受けて WebSocket でキオスクへ配る。
 
@@ -122,6 +127,7 @@ docs/                 この文書群
 | `upstream.status`                     | upstream                               | 送信待ちの件数と、設定画面の「いまのつながり」を更新する         |
 | `monitor.sampled`                     | monitor                                | 画面下のステータス行を更新する(WebSocket では `monitor.sample`)  |
 | `vision.models` / `vision.handModels` | vision                                 | モデルの取得の進み具合を出し、そろったら推論を始める             |
+| `lines.status`                        | lines                                  | 設定の「セリフの生成」の「いまの様子」を更新する                 |
 
 `upstream.enqueued`(attendance・face が送信ジョブを積んだときに upstream を起こす)はサーバーの中だけで使う。詳しくは [../server/modules.md](../server/modules.md)、上流 API とのやり取りは [../server/upstream.md](../server/upstream.md)、API は [../api/http-api.md](../api/http-api.md)、テーブルは [../server/database.md](../server/database.md)。
 
@@ -185,4 +191,4 @@ sequenceDiagram
 
 ## 開発環境
 
-VS Code の Dev Containers で `.devcontainer/` を開くと、Bun の作業用コンテナと PostgreSQL・Redis・VOICEVOX が立ち上がる。`bun run dev` でサーバー(:3000)とキオスク(:5173)が起動し、キオスクの `/api` はサーバーへ中継される。→ [../system/development.md](../system/development.md)
+VS Code の Dev Containers で `.devcontainer/` を開くと、Bun の作業用コンテナと PostgreSQL・Redis・VOICEVOX・llm(llama-server)が立ち上がる。`bun run dev` でサーバー(:3000)とキオスク(:5173)が起動し、キオスクの `/api` はサーバーへ中継される。→ [../system/development.md](../system/development.md)

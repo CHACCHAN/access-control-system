@@ -106,6 +106,12 @@ zod のメッセージは日本語にしてある(`packages/contracts/src/index.
 | GET      | `/api/vision/models/:name`  | パス `name`(ファイル名)、ヘッダー `If-None-Match` | 200 バイナリ / 304         | 404                           | 同上                           |
 | GET      | `/api/tts/speakers`         | なし                                              | 200 `TtsSpeaker[]`         | 503                           | `modules/tts/routes.ts`        |
 | POST     | `/api/tts/speak`            | JSON `ttsSpeakSchema`                             | 200 `audio/wav`            | 400, 503                      | 同上                           |
+| GET      | `/api/lines`                | なし                                              | 200 `LinesStatus`          | —                             | `modules/lines/routes.ts`      |
+| POST     | `/api/lines/speak`          | JSON `lineSpeakSchema`                            | 200 `audio/wav` / 204      | 400, 404, 503                 | 同上                           |
+| POST     | `/api/lines/activity`       | なし                                              | 204                        | —                             | 同上                           |
+| POST     | `/api/lines/try`            | JSON `lineTrySchema`                              | 200 `LineTryResponse`      | 400, 409, 503                 | 同上                           |
+| GET      | `/api/lines/topics`         | なし                                              | 200 `TopicsStatus`         | —                             | 同上                           |
+| POST     | `/api/lines/topics/refresh` | なし                                              | 200 `TopicsStatus`         | —                             | 同上                           |
 | GET      | `/api/events`               | WebSocket へのアップグレード                      | 101                        | 404(アップグレードでないとき) | `modules/realtime/routes.ts`   |
 
 `modules/...` は `apps/server/src/modules/...` の略。表に名前を書いた型とスキーマは、すべて `@acs/contracts`(`packages/contracts/src/`)から export している(`{ count }` などはルートの中で作る形で、名前の付いた型はない)。「—」の行も、DB に届かないときなどは 500 になる。
@@ -455,6 +461,23 @@ VOICEVOX Engine への中継。仕組みは [効果音と読み上げ](../audio/
 - 入力が合わないときの 400 は、`error` が文字列ではなく zod のエラーのオブジェクトになる(共通の約束の「エラーの形」)。キオスクの `speech.ts` は、どちらの形でも読めるメッセージにしてから例外を投げる。
 - サーバーは設定 `tts.enabled`(読み上げを使う)を見ない。切っているときに呼ばないのはキオスク側の役目である。
 
+### セリフの作り置き(`/api/lines`)
+
+`apps/server/src/modules/lines/routes.ts`。仕組みは [セリフの作り置き](../audio/lines.md) にある。
+
+- **`GET /api/lines`**: 作り置きの様子(`LinesStatus`)。`llm` は LLM とモデルの様子、`activity` はいま何をしているか、`total`・`ready`・`fresh` は全部の数・使える数・まだ使っていない数。
+- **`POST /api/lines/speak`**: body `{ memberId, status }`(`lineSpeakSchema`)。その人・その状態で読み上げる音声(WAV、`Cache-Control: no-store`)を返す。応答のヘッダー `X-Line-Source` は、作り置きのセリフを使ったら `generated`、「読み上げ」の文を使ったら `template`。
+  - その人がいなければ 404 `{"error": "その人はいません"}`。
+  - その状態の「読み上げ」の文(`tts.phrases`)が空なら 204(読み上げない)。
+  - VOICEVOX に届かなければ 503。
+  - 作り置きを使ったら、そのセリフを「使った」にする(次に人がいない間に作り直す)。
+- **`POST /api/lines/activity`**: キオスクに人がいる(顔が映った・画面に触れた)。サーバーは作りかけのセリフを止め、設定 `lines.idleAfterSeconds` の間は作らない。204。
+- **`POST /api/lines/try`**: body `{ status, name }`(`lineTrySchema`、`name` は 1〜40 文字)。保存してある設定で 1 つ作り、`LineTryResponse`(`text`: 名前を入れたセリフか `null`、`raw`: LLM が返したもの、`problem`: 使えない理由、`elapsedMs`、渡した `weather`・`news`)を返す。作ったものは置いておかない。
+  - 「セリフを作る」か読み上げがオフなら 409、ほかで試している途中も 409。
+  - LLM の用意ができていない(取得中・届かない)、時間切れ、LLM がエラーを返したときは 503。
+- **`GET /api/lines/topics`**: いま LLM に渡せる天気の文とニュースの見出し(`TopicsStatus`)。
+- **`POST /api/lines/topics/refresh`**: 天気とニュースを今すぐ取り直し、`TopicsStatus` を返す。外へ取りに行くので、届かないときは `state: "error"` になる(HTTP は 200)。
+
 ## WebSocket(`/api/events`)
 
 サーバーで起きた変更をキオスクへ知らせる、サーバーからの一方向の通知。
@@ -478,6 +501,7 @@ VOICEVOX Engine への中継。仕組みは [効果音と読み上げ](../audio/
 | `vision.models`     | `status: VisionModelsStatus`                                                                       | 顔のモデルの状態が変わるたび(取得中は約 0.5 秒ごとに進み具合)                                                      |
 | `vision.handModels` | `status: VisionModelsStatus`                                                                       | 手のモデルの状態が変わるたび                                                                                       |
 | `host.status`       | `status: HostStatus`                                                                               | acs-host とのつながり・リリースの確認・更新の進み具合(更新中は 1 秒ごとに読み直す)・音量・再起動の予定が変わるたび |
+| `lines.status`      | `status: LinesStatus`                                                                              | LLM の様子(取得中は 3 秒ごとに進み具合)・作り置きの数・いまの様子が変わるたび                                      |
 
 ```ts
 type ServerEvent =
@@ -487,7 +511,8 @@ type ServerEvent =
   | { type: "faces.changed" }
   | { type: "vision.models" | "vision.handModels"; status: VisionModelsStatus }
   | { type: "upstream.status"; status: UpstreamStatus }
-  | { type: "host.status"; status: HostStatus };
+  | { type: "host.status"; status: HostStatus }
+  | { type: "lines.status"; status: LinesStatus };
 ```
 
 サーバーの中では、各モジュールがプロセス内のイベントバスに出したイベントを realtime モジュールが受け、`ServerEvent` に直して配る(→ [サーバーのモジュール](../server/modules.md))。イベントバスの `monitor.sampled` は WebSocket では `monitor.sample` という名前になる。
@@ -547,32 +572,36 @@ if (res.ok) {
 
 ### 呼び出し箇所
 
-| エンドポイント                                          | 呼ぶ場所                                                    | いつ                                                                       |
-| ------------------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `GET /api/settings`                                     | `apps/kiosk/src/features/settings/SettingsProvider.tsx`     | WebSocket がつながるたび                                                   |
-| `PATCH /api/settings`                                   | 同上(`save`)                                                | 設定画面で「保存」したとき                                                 |
-| `GET /api/monitor`                                      | `apps/kiosk/src/features/monitor/useMonitor.ts`             | 画面を開いたときと、WebSocket がつながるたび                               |
-| `GET /api/members`                                      | `apps/kiosk/src/features/members/MembersProvider.tsx`       | WebSocket がつながるたび                                                   |
-| `GET /api/faces`                                        | 同上                                                        | WebSocket がつながるたびと、`faces.changed` を受けたとき                   |
-| `POST /api/members`                                     | `apps/kiosk/src/pages/RegisterPage.tsx`                     | 顔の登録で、一覧にない名前の人を保存するとき                               |
-| `PUT /api/faces/:memberId`                              | 同上                                                        | 顔の登録で保存するとき(`replace: true`)                                    |
-| `DELETE /api/members/:id`                               | 同上、`apps/kiosk/src/features/members/MemberSheet.tsx`     | 顔の登録の画面、またはメンバーの操作の画面で人を消したとき                 |
-| `PATCH /api/members/:id`                                | `apps/kiosk/src/features/members/MemberSheet.tsx`           | メンバーの操作の画面で名前を変えたとき                                     |
-| `DELETE /api/faces/:memberId`                           | 同上                                                        | メンバーの操作の画面で顔のデータを消したとき                               |
-| `POST /api/members/:id/merge`                           | 同上                                                        | メンバーの操作の画面で上流のメンバーにまとめたとき                         |
-| `POST /api/attendance/:memberId`                        | `apps/kiosk/src/pages/KioskPage.tsx`                        | 本人確認の画面かメンバーの操作の画面で状態を選んだとき(ボタンまたは手の形) |
-| `GET /api/about`                                        | `apps/kiosk/src/features/settings/AboutPanel.tsx`           | 設定の「更新」を開いたとき                                                 |
-| `GET /api/health`                                       | `apps/kiosk/src/shared/VersionWatcher.tsx`                  | WebSocket がつながるたび(バージョンが変わっていたら読み込み直す)           |
-| `GET /api/host`                                         | `apps/kiosk/src/features/host/useHostStatus.ts`             | 設定の「キオスク本体」「更新」を開いたときと、WebSocket がつながるたび     |
-| `POST /api/host/check`、`POST /api/host/update`         | `apps/kiosk/src/features/host/UpdatePanel.tsx`              | 設定の「更新」で「今すぐ確かめる」「X に更新する」を押したとき             |
-| `POST /api/host/reboot`、`POST /api/host/poweroff`      | `apps/kiosk/src/features/host/PowerPanel.tsx`               | 設定の「キオスク本体」で「再起動する」「電源を切る」を押して確かめたとき   |
-| `GET /api/host/logs/:source`                            | `apps/kiosk/src/features/host/LogsPanel.tsx`                | 設定の「キオスク本体」のログで出どころを押したとき                         |
-| `GET /api/upstream`                                     | `apps/kiosk/src/features/upstream/useUpstreamStatus.ts`     | 待ち受けと設定の「上流 API」を開いたときと、WebSocket がつながるたび       |
-| `POST /api/upstream/sync`、`POST /api/upstream/retry`   | `apps/kiosk/src/features/upstream/UpstreamPanel.tsx`        | 設定の「上流 API」で「今すぐ取り込む」「止めた送信を送り直す」を押したとき |
-| `GET /api/vision/models`、`GET /api/vision/hand-models` | `apps/kiosk/src/features/vision/VisionProvider.tsx`         | WebSocket がつながるたび                                                   |
-| `GET /api/vision/models/:name`                          | `apps/kiosk/src/features/vision/face.worker.ts`             | 推論の Worker を起動するとき                                               |
-| `GET /api/tts/speakers`                                 | `apps/kiosk/src/features/settings/fields/SpeakerSelect.tsx` | 設定画面に「声」の欄を出したとき                                           |
-| `POST /api/tts/speak`                                   | `apps/kiosk/src/features/sound/speech.ts`                   | 状態を変えたときと、設定画面の試し聞き                                     |
+| エンドポイント                                            | 呼ぶ場所                                                    | いつ                                                                                            |
+| --------------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /api/settings`                                       | `apps/kiosk/src/features/settings/SettingsProvider.tsx`     | WebSocket がつながるたび                                                                        |
+| `PATCH /api/settings`                                     | 同上(`save`)                                                | 設定画面で「保存」したとき                                                                      |
+| `GET /api/monitor`                                        | `apps/kiosk/src/features/monitor/useMonitor.ts`             | 画面を開いたときと、WebSocket がつながるたび                                                    |
+| `GET /api/members`                                        | `apps/kiosk/src/features/members/MembersProvider.tsx`       | WebSocket がつながるたび                                                                        |
+| `GET /api/faces`                                          | 同上                                                        | WebSocket がつながるたびと、`faces.changed` を受けたとき                                        |
+| `POST /api/members`                                       | `apps/kiosk/src/pages/RegisterPage.tsx`                     | 顔の登録で、一覧にない名前の人を保存するとき                                                    |
+| `PUT /api/faces/:memberId`                                | 同上                                                        | 顔の登録で保存するとき(`replace: true`)                                                         |
+| `DELETE /api/members/:id`                                 | 同上、`apps/kiosk/src/features/members/MemberSheet.tsx`     | 顔の登録の画面、またはメンバーの操作の画面で人を消したとき                                      |
+| `PATCH /api/members/:id`                                  | `apps/kiosk/src/features/members/MemberSheet.tsx`           | メンバーの操作の画面で名前を変えたとき                                                          |
+| `DELETE /api/faces/:memberId`                             | 同上                                                        | メンバーの操作の画面で顔のデータを消したとき                                                    |
+| `POST /api/members/:id/merge`                             | 同上                                                        | メンバーの操作の画面で上流のメンバーにまとめたとき                                              |
+| `POST /api/attendance/:memberId`                          | `apps/kiosk/src/pages/KioskPage.tsx`                        | 本人確認の画面かメンバーの操作の画面で状態を選んだとき(ボタンまたは手の形)                      |
+| `GET /api/about`                                          | `apps/kiosk/src/features/settings/AboutPanel.tsx`           | 設定の「更新」を開いたとき                                                                      |
+| `GET /api/health`                                         | `apps/kiosk/src/shared/VersionWatcher.tsx`                  | WebSocket がつながるたび(バージョンが変わっていたら読み込み直す)                                |
+| `GET /api/host`                                           | `apps/kiosk/src/features/host/useHostStatus.ts`             | 設定の「キオスク本体」「更新」を開いたときと、WebSocket がつながるたび                          |
+| `POST /api/host/check`、`POST /api/host/update`           | `apps/kiosk/src/features/host/UpdatePanel.tsx`              | 設定の「更新」で「今すぐ確かめる」「X に更新する」を押したとき                                  |
+| `POST /api/host/reboot`、`POST /api/host/poweroff`        | `apps/kiosk/src/features/host/PowerPanel.tsx`               | 設定の「キオスク本体」で「再起動する」「電源を切る」を押して確かめたとき                        |
+| `GET /api/host/logs/:source`                              | `apps/kiosk/src/features/host/LogsPanel.tsx`                | 設定の「キオスク本体」のログで出どころを押したとき                                              |
+| `GET /api/upstream`                                       | `apps/kiosk/src/features/upstream/useUpstreamStatus.ts`     | 待ち受けと設定の「上流 API」を開いたときと、WebSocket がつながるたび                            |
+| `POST /api/upstream/sync`、`POST /api/upstream/retry`     | `apps/kiosk/src/features/upstream/UpstreamPanel.tsx`        | 設定の「上流 API」で「今すぐ取り込む」「止めた送信を送り直す」を押したとき                      |
+| `GET /api/vision/models`、`GET /api/vision/hand-models`   | `apps/kiosk/src/features/vision/VisionProvider.tsx`         | WebSocket がつながるたび                                                                        |
+| `GET /api/vision/models/:name`                            | `apps/kiosk/src/features/vision/face.worker.ts`             | 推論の Worker を起動するとき                                                                    |
+| `GET /api/tts/speakers`                                   | `apps/kiosk/src/features/settings/fields/SpeakerSelect.tsx` | 設定画面に「声」の欄を出したとき                                                                |
+| `POST /api/tts/speak`                                     | `apps/kiosk/src/features/sound/speech.ts`                   | 状態を変えたとき(セリフの生成がオフか、`/api/lines/speak` が失敗したとき)と、設定画面の試し聞き |
+| `POST /api/lines/speak`                                   | `apps/kiosk/src/features/lines/speakLine.ts`                | 状態を変えたとき(セリフの生成がオンのとき)                                                      |
+| `POST /api/lines/activity`                                | `apps/kiosk/src/features/lines/presence.ts`                 | 顔が映った・画面に触れたとき、本人確認・メンバーの操作・登録の画面の間(10 秒に 1 回まで)        |
+| `GET /api/lines`、`POST /api/lines/try`                   | `apps/kiosk/src/features/lines/LinesPanel.tsx`              | 設定の「セリフの生成」を開いたとき、「作って聞く」を押したとき                                  |
+| `GET /api/lines/topics`、`POST /api/lines/topics/refresh` | `apps/kiosk/src/features/lines/TopicsPanel.tsx`             | 設定の「話題」を開いたとき、「今すぐ取り直す」を押したとき                                      |
 
 `GET /api/settings/revisions` は、今のキオスクからは呼んでいない。
 

@@ -2,6 +2,8 @@ import type { SettingKey, Settings } from "@acs/contracts";
 import { LogsPanel } from "../host/LogsPanel";
 import { PowerPanel } from "../host/PowerPanel";
 import { UpdatePanel } from "../host/UpdatePanel";
+import { LinesPanel } from "../lines/LinesPanel";
+import { TopicsPanel } from "../lines/TopicsPanel";
 import { UpstreamPanel } from "../upstream/UpstreamPanel";
 import { AboutPanel } from "./AboutPanel";
 import { FieldInput } from "./fields/FieldInput";
@@ -148,6 +150,8 @@ export function PageView(props: {
       {page.panels?.top === "upstream" && <UpstreamPanel />}
       {page.panels?.top === "update" && <UpdatePanel />}
       {page.panels?.top === "power" && <PowerPanel />}
+      {page.panels?.top === "lines" && <LinesPanel settings={settings} />}
+      {page.panels?.top === "topics" && <TopicsPanel />}
       {page.groups.map((group, i) => (
         <GroupBlock key={group.title ?? i} group={group} keys={group.keys} rows={rows} showTitle />
       ))}

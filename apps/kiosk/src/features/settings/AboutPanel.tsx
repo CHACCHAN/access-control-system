@@ -129,6 +129,13 @@ export function AboutPanel({ settings }: { settings: Settings }) {
             VOICEVOX の利用規約に従い、使っている声の名前を表記する
           </p>
         </Row>
+        <Row label="セリフを作るモデル">
+          {settings.lines.enabled ? settings.lines.model : "使っていない"}
+          <p className="mt-1 text-base text-field/70">
+            llama.cpp(MIT License)で動かす。モデルのライセンスは Hugging Face
+            のモデルのページで確かめる
+          </p>
+        </Row>
         <Row label="背景の写真">
           パブリックドメインの写真(出典は apps/kiosk/public/photos/CREDITS.md)
         </Row>

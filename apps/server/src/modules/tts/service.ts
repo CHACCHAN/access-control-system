@@ -98,7 +98,7 @@ export function createTtsService(deps: {
       );
     },
 
-    async synthesize(text: string, override: TtsVoice = {}) {
+    async synthesize(text: string, override: TtsVoice = {}, options: { cache?: boolean } = {}) {
       const tts = deps.settings.current().tts;
       const voice = {
         speaker: override.speaker ?? tts.speaker,
@@ -138,7 +138,7 @@ export function createTtsService(deps: {
         async (res) => new Uint8Array(await res.arrayBuffer()),
       );
 
-      if (deps.settings.current().tts.cacheEntries > 0) {
+      if (options.cache !== false && deps.settings.current().tts.cacheEntries > 0) {
         cache.set(key, wav);
         trimCache();
       }

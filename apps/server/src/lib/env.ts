@@ -18,6 +18,16 @@ const envSchema = z.object({
   MODELS_DIR: z.string().min(1).default("data/models"),
   /** VOICEVOX Engine の URL */
   VOICEVOX_URL: z.url().default("http://localhost:50021"),
+  /** セリフを作る LLM(llama.cpp の llama-server)の URL。docs/audio/lines.md */
+  LLM_URL: z.url().default("http://localhost:8080"),
+  /**
+   * 作り置きのセリフと音声を置く Redis(例: redis://127.0.0.1:6379)。
+   * 指定しないと app のメモリに置く(再起動で消える)。空の文字列は指定なしと同じ
+   */
+  REDIS_URL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.url().optional(),
+  ),
   /**
    * ビルドしたキオスクの画面(apps/kiosk/dist)の置き場所。指定すると app が画面も配信する(本番用)。
    * 開発中は Vite が画面を配信するので指定しない。空の文字列は指定なしと同じ

@@ -9,7 +9,7 @@ const search = (query: string) =>
 
 describe("searchSettings", () => {
   test("項目の名前でさがせる", () => {
-    expect(search("トークン")).toEqual(["upstream.apiToken"]);
+    expect(search("API トークン")).toEqual(["upstream.apiToken"]);
   });
 
   test("まとまりの名前でもさがせる(まとまりの項目がすべて出る)", () => {

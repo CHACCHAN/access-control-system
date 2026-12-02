@@ -7,6 +7,8 @@ import { faceRoutes } from "./modules/face/routes";
 import type { FaceService } from "./modules/face/types";
 import { hostRoutes } from "./modules/host/routes";
 import type { HostService } from "./modules/host/service";
+import { linesRoutes } from "./modules/lines/routes";
+import type { LinesService } from "./modules/lines/service";
 import { membersRoutes } from "./modules/members/routes";
 import type { MembersService } from "./modules/members/types";
 import { monitorRoutes } from "./modules/monitor/routes";
@@ -33,6 +35,7 @@ export interface AppDeps {
   vision: VisionModelsService;
   handModels: VisionModelsService;
   tts: TtsService;
+  lines: LinesService;
   upstream: UpstreamService;
   host: HostService;
   realtime: RealtimeHub;
@@ -54,6 +57,7 @@ export function createApp(deps: AppDeps) {
     .route("/attendance", attendanceRoutes(deps.attendance))
     .route("/vision", visionRoutes(deps.vision, deps.handModels))
     .route("/tts", ttsRoutes(deps.tts))
+    .route("/lines", linesRoutes(deps.lines))
     .route("/upstream", upstreamRoutes(deps.upstream))
     .route("/host", hostRoutes(deps.host))
     .route("/events", realtimeRoutes(deps.realtime, deps.upgradeWebSocket));

@@ -4,7 +4,7 @@
 #
 # 更新: 設定 › 更新 の「更新する」で、本番機の acs-host が行う(.env の ACS_VERSION を書き換えて pull・up -d)。
 # 手で行うときも、このファイルではなく .env の ACS_VERSION を書き換える(docs/system/production.md の「更新」)。
-# postgres と voicevox のイメージのバージョンは .devcontainer/compose.yaml と揃えること。
+# postgres・redis・voicevox・llm のイメージのバージョンは .devcontainer/compose.yaml と揃えること。
 # データはすべて prod/data/ に bind する(名前付きボリュームは使わない。git 管理外)。
 name: acs
 
@@ -30,6 +30,9 @@ services:
       PORT: 3000
       DATABASE_URL: postgresql://acs:${POSTGRES_PASSWORD:?prod/.env に POSTGRES_PASSWORD を書いてください}@127.0.0.1:5432/acs
       VOICEVOX_URL: http://127.0.0.1:50021
+      # セリフを作る LLM と、作り置きのセリフと音声を置く Redis(docs/audio/lines.md)
+      LLM_URL: http://127.0.0.1:8080
+      REDIS_URL: redis://127.0.0.1:6379
       TZ: ${TZ:-Asia/Tokyo}
       # 本体の操作(更新・再起動・音量・ログ)を acs-host に頼むフォルダ(docs/system/host-agent.md)
       HOST_AGENT_DIR: /host
@@ -43,6 +46,9 @@ services:
       postgres:
         condition: service_healthy
       voicevox:
+        condition: service_started
+      # Redis に届かなくても app は動く(「読み上げ」の文を読む)ので、起動を待つだけにする
+      redis:
         condition: service_started
     logging: *logging
 
@@ -74,4 +80,49 @@ services:
       - 127.0.0.1:50021:50021
     logging: *logging
 
-# Redis は開発環境にはあるが、コードがまだ使っていないので本番には入れない
+  # 作り置きのセリフと音声。消えても作り直すだけ(DB の退避には入れない)
+  redis:
+    image: redis:8.12.0
+    restart: unless-stopped
+    volumes:
+      - ./data/redis:/data
+    ports:
+      - 127.0.0.1:6379:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+
+  # セリフを作る LLM(llama.cpp の llama-server、CPU)。モデルを決めずに起動し(ルーターモード)、
+  # app が設定 lines.model のモデルを Hugging Face から取得させて使う。取得したモデルは data/llm に置く。
+  # 設定の「セリフを作る」がオフの間は、何も取得せず待っているだけ
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.1.0
+    restart: unless-stopped
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      # 読み込んでおくモデルは 1 つだけ。30 分使わなければメモリから下ろす
+      - --models-max
+      - "1"
+      - --sleep-idle-seconds
+      - "1800"
+      # CPU のスレッド数(.env の LLM_THREADS)。人がいない間だけ作るので、既定は物理コアの数
+      - --threads
+      - ${LLM_THREADS:-4}
+      - --ctx-size
+      - "2048"
+      - --parallel
+      - "1"
+    environment:
+      LLAMA_CACHE: /models
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      - ./data/llm:/models
+    ports:
+      - 127.0.0.1:8080:8080
+    logging: *logging

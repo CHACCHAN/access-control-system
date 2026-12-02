@@ -1,5 +1,6 @@
 import type {
   HostStatus,
+  LinesStatus,
   MonitorSample,
   SettingKey,
   UpstreamStatus,
@@ -25,6 +26,8 @@ export interface DomainEvents {
   "upstream.status": { status: UpstreamStatus };
   /** キオスク本体の操作(更新・音量・再起動など)の状態が変わった */
   "host.status": { status: HostStatus };
+  /** セリフの作り置きの状態が変わった */
+  "lines.status": { status: LinesStatus };
 }
 
 type Handler<T> = (payload: T) => void | Promise<void>;
