@@ -1,6 +1,6 @@
 # GitHub のリリースを公開したら、app イメージをビルドして GHCR に push する。
 # タグ v2.0.0 のリリース → ghcr.io/chacchan/access-control-system:2.0.0(プレリリースでなければ :latest も)。
-# 本番機は prod/compose.yaml の image のタグを書き換えて取り込む(docs/system/production.md)
+# 本番機は設定 › 更新から、このタグの prod/ ごと入れ替える(docs/system/production.md)
 name: release
 
 on:
