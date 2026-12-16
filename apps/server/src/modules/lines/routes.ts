@@ -1,4 +1,4 @@
-import { lineSpeakSchema, lineTrySchema } from "@acs/contracts";
+import { lineClickSchema, lineSpeakSchema, lineTrySchema } from "@acs/contracts";
 import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
 import { TtsUnavailableError } from "../tts/types";
@@ -21,6 +21,20 @@ export function linesRoutes(lines: LinesService) {
         const { memberId, status } = c.req.valid("json");
         try {
           const result = await lines.speak(memberId, status);
+          if (!result) return c.body(null, 204);
+          return c.body(result.wav, 200, {
+            "Content-Type": "audio/wav",
+            "Cache-Control": "no-store",
+            "X-Line-Source": result.source,
+          });
+        } catch (error) {
+          return failure(c, error);
+        }
+      })
+      // キャラクタを押したときのひとこと(WAV)。読むものがなければ 204
+      .post("/click", zValidator("json", lineClickSchema), async (c) => {
+        try {
+          const result = await lines.click(c.req.valid("json").model);
           if (!result) return c.body(null, 204);
           return c.body(result.wav, 200, {
             "Content-Type": "audio/wav",

@@ -10,21 +10,22 @@
 - 作り置きがない・古い・LLM や Redis が止まっているときは、これまでどおり「読み上げ」の状態ごとの文を読む。
 - **名前は LLM に渡さない。** LLM には名前の場所に `{name}` と書かせ、音声を作るときにサーバーが名前を入れる。
 - 天気(Open-Meteo)とニュースの見出し(RSS)を、決めた割合で LLM に渡して話題にふれさせる。どちらもキーは要らない。
+- キャラクタを押したときのひとこと(名前を入れない)も、`lines.clickCount` 個作り置きする(→「押したときのひとこと」)。
 - 作ったセリフは画面に出さない。中身が見えるのは、設定画面の「試しに作る」で作ったものだけである。
 - 既定ではオフ。設定 › 声と音 › セリフの生成 の「セリフを作る」をオンにして保存すると、モデルを取得してから作り始める。
 
-| ファイル                                        | 役割                                                             |
-| ----------------------------------------------- | ---------------------------------------------------------------- |
-| `apps/server/src/modules/lines/service.ts`      | 作る順番を決めて 1 つずつ作る。読み上げる音声を返す。試しに作る  |
-| `apps/server/src/modules/lines/llm.ts`          | llama-server とのやり取り(モデルの様子・取得・JSON に縛った生成) |
-| `apps/server/src/modules/lines/prompt.ts`       | LLM に渡す文の組み立てと、返ってきたセリフの検査                 |
-| `apps/server/src/modules/lines/topics.ts`       | 天気とニュースの取得、LLM に渡す天気の文、見出しの選び方         |
-| `apps/server/src/modules/lines/store.ts`        | 作り置きの置き場所(Redis、なければ app のメモリ)                 |
-| `apps/server/src/modules/lines/routes.ts`       | `/api/lines/*`                                                   |
-| `apps/kiosk/src/features/lines/speakLine.ts`    | 状態を変えたときに、サーバーにセリフの音声を頼んで鳴らす         |
-| `apps/kiosk/src/features/lines/presence.ts`     | キオスクに人がいることをサーバーに知らせる                       |
-| `apps/kiosk/src/features/lines/LinesPanel.tsx`  | 設定の「セリフの生成」の上の欄(いまの様子、試しに作る)           |
-| `apps/kiosk/src/features/lines/TopicsPanel.tsx` | 設定の「話題」の上の欄(いま渡せる天気とニュース、取り直す)       |
+| ファイル                                        | 役割                                                                     |
+| ----------------------------------------------- | ------------------------------------------------------------------------ |
+| `apps/server/src/modules/lines/service.ts`      | 作る順番を決めて 1 つずつ作る。読み上げる音声を返す。試しに作る          |
+| `apps/server/src/modules/lines/llm.ts`          | llama-server とのやり取り(モデルの様子・取得・JSON に縛った生成)         |
+| `apps/server/src/modules/lines/prompt.ts`       | LLM に渡す文の組み立てと、返ってきたセリフの検査                         |
+| `apps/server/src/modules/lines/topics.ts`       | 天気とニュースの取得、LLM に渡す天気の文、見出しの選び方                 |
+| `apps/server/src/modules/lines/store.ts`        | 作り置きの置き場所(Redis、なければ app のメモリ)                         |
+| `apps/server/src/modules/lines/routes.ts`       | `/api/lines/*`                                                           |
+| `apps/kiosk/src/features/lines/speakLine.ts`    | 状態を変えたとき・キャラクタを押したときに、サーバーに音声を頼んで鳴らす |
+| `apps/kiosk/src/features/lines/presence.ts`     | キオスクに人がいることをサーバーに知らせる                               |
+| `apps/kiosk/src/features/lines/LinesPanel.tsx`  | 設定の「セリフの生成」の上の欄(いまの様子、試しに作る)                   |
+| `apps/kiosk/src/features/lines/TopicsPanel.tsx` | 設定の「話題」の上の欄(いま渡せる天気とニュース、取り直す)               |
 
 ## 全体の流れ
 
@@ -76,10 +77,12 @@ sequenceDiagram
 
 1. **ないもの・古くなったもの。** 作ってから `lines.maxAgeMinutes`(既定 360 分)を過ぎたもの、前の日に作ったものは古いとみなし、読み上げにも使わない。
 2. **使ったもの、または作ったあとで設定が変わったもの。** 対象の設定は `lines.model`・`lines.systemPrompt`・`lines.userPrompt`・`lines.situations` のその状態・`lines.maxLength` である。作り直せるまでは前のセリフを使う。
-3. **音声だけ作り直すもの。** 声の設定(`tts.speaker`・`speedScale`・`volumeScale`・`pitchScale`・`intonationScale`)か名前が、音声を作ったときと変わったもの。LLM は使わない。
+3. **音声だけ作り直すもの。** 声(`tts.speaker`・`speedScale`・`volumeScale`・`pitchScale`・`intonationScale`)か名前が、音声を作ったときと変わったもの。LLM は使わない。声は、キャラクタを出していれば、その状態を選んだ場面で切り替えのルールが選ぶモデルの声(「このモデルの声を使う」がオンのとき)を「読み上げ」の声に重ねたもの(→ [キャラクタ](../character/character.md) の「モデルごとの声」)。ルールの時間帯や交代でモデルが替わると、声も替わるので作り直す。
 4. **もうすぐ古くなるもの。** 作ってから `lines.maxAgeMinutes` の 8 割を過ぎたもの。
 
-- 作るものがなければ、いちばん早く 4 に当たる時刻か、次の日になる時刻まで待つ。メンバーが増えた、設定を変えたときはすぐ選び直す。
+- 押したときのひとことも同じ順位で選ぶ。同じ順位なら、人のセリフを先に作る。2 の設定は `lines.model`・`lines.clickSystemPrompt`・`lines.clickUserPrompt`・`lines.clickMaxLength`、3 の声は「歩き回っているとき」の場面で切り替えのルールが選ぶモデルの声である。
+
+- 作るものがなければ、いちばん早く 4 に当たる時刻か、次の日になる時刻まで待つ。キャラクタの切り替えのルールがあるときは、声が替わる時刻に気づけるよう 1 分ごとに選び直す。メンバーが増えた、設定を変えたときはすぐ選び直す。
 - いなくなった人の分は、次に選ぶときに消す。
 
 **失敗したとき**
@@ -87,7 +90,7 @@ sequenceDiagram
 - 1 つのセリフを作れなかったとき(使えないセリフだった、`lines.timeoutSeconds` 以内にできなかった、LLM がエラーを返した)は、そのセリフを `lines.retrySeconds` 後まで作らず、ほかを先に作る。
 - 3 回続けて失敗したら `lines.retrySeconds` 休む(設定の誤りで CPU を使い続けないため)。LLM や VOICEVOX に届かないときは 1 回で休む。
 - 最後の失敗は設定画面の「いまの様子」に出す。うまく作れたら消す。
-- `lines.*` か `tts.*` の設定を保存すると、失敗の記録を消してすぐ作り直す。
+- `lines.*`・`tts.*`・`character.*` の設定を保存すると、失敗の記録を消してすぐ作り直す。
 
 ## LLM に渡すもの
 
@@ -184,7 +187,7 @@ sequenceDiagram
 ## 置き場所(Redis)
 
 - 環境変数 `REDIS_URL` があれば Redis に置く。なければ app のメモリに置く(再起動で消え、作り直す)。
-- セリフはハッシュ `acs:lines` に置く。フィールドは `<メンバーの ID>:<状態>`、値は次の JSON である。
+- セリフはハッシュ `acs:lines` に置く。フィールドは `<メンバーの ID>:<状態>`(押したときのひとことは `click:<番号>`。番号は 0 から)、値は次の JSON である。
 
 | 項目        | 内容                                                                       |
 | ----------- | -------------------------------------------------------------------------- |
@@ -194,7 +197,8 @@ sequenceDiagram
 | `prompt`    | 作ったときの設定(モデル・指示・場面・長さ)の指紋。変わったら作り直す       |
 | `audio`     | 音声を作ったときの声の設定と名前(`{ voice, name }`)。音声がなければ `null` |
 
-- 音声(WAV)は `acs:lines:audio:<メンバーの ID>:<状態>` に置く。セリフより先に音声を書く。
+- 音声(WAV)は `acs:lines:audio:<フィールド>` に置く。セリフより先に音声を書く。
+- `lines.clickCount` を減らしたときは、多すぎる番号のひとことを次に選ぶときに消す。
 - 1 つの音声は数百 KB(VOICEVOX の既定は 24 kHz・16 bit・モノラルで、5 秒なら約 240 KB)。20 人なら全部で十数 MB である。
 - Redis は消えても作り直すだけなので、DB の退避には入れない。
 - Bun の Redis クライアントの自動の再接続は使わない(あきらめるまで 30 秒ほど呼び出しを待たせるため)。呼ぶたびにつながっているかを見て、切れていればつなぎ直す。届かなければすぐ失敗させ、読み上げは「読み上げ」の文に戻す。
@@ -219,6 +223,26 @@ sequenceDiagram
 3. 使えるセリフがなければ、「読み上げ」の文を音声にして返す(`X-Line-Source: template`)。
 
 - 作り置きの音声は、tts モジュールのキャッシュ(`tts.cacheEntries`)に入れない(1 度しか読まないため)。「読み上げ」の文は、これまでどおりキャッシュする。
+
+## 押したときのひとこと
+
+キャラクタの体を押す(つつく)と、キャラクタがひとことしゃべる(→ [キャラクタ](../character/character.md) の「押す・掴む・投げる」)。このひとことも、人のセリフと同じ仕組みで作り置きする。
+
+- **作るとき**: `lines.clickEnabled`(押したときのひとことも作る)・`character.enabled`・`character.click`(押すと反応する)が全部オンで、人のセリフを作る条件(`lines.enabled` と `tts.enabled`)も満たすとき。`lines.clickCount` 個(既定 6)作る。
+- **LLM に渡すもの**: system は `lines.clickSystemPrompt`、user は `lines.clickUserPrompt` の置き場所を埋めたもの(`{date}`・`{time}`・`{weather}`・`{news}`・`{maxLength}`。`{situation}` は空)。長さの上限は `lines.clickMaxLength`(既定 30 文字)。天気・ニュースを渡す割合は人のセリフと同じ。
+- **検査**: 人のセリフと同じだが、`{name}` が 1 つでもあれば使わない(名前は使えない)。
+- **声**: 「歩き回っているとき」の場面でルールが選ぶモデルの声で音声にしておく。
+
+**押したとき**(`POST /api/lines/click { model }`。`model` はいま出ているモデルの ID)
+
+1. `tts.enabled` がオフなら 204(鳴らさない)。
+2. `lines.enabled` がオンで、使える(古くない)ひとことがあれば、まだ読んでいないものから 1 つ選ぶ(すべて読んだあとなら、読んだものから)。前と同じものは、ほかにあれば選ばない。
+   - まだ読んでいなければ「使った」にして、作り直す側に回す。
+   - 置いておいた音声が、いま出ているモデルの声で作ったものならそれを返す。違う声(切り替えで別のモデルが出ている)なら、その場で VOICEVOX で音声にする(tts モジュールのキャッシュに入れる。同じひとことを別の声で何度も読むことがあるため)。
+   - 応答の `X-Line-Source` は `generated`。
+3. 使えるひとことがなければ、`character.clickPhrases`(1 行に 1 つ)から 1 つ選んで読む(`X-Line-Source: template`。前と同じ行は、ほかにあれば選ばない)。空なら 204。
+
+キオスク(`KioskPage` の `poke`)は、読み上げがオフのときと、ほかの声(読み上げ・セリフ)が鳴っている間は頼まない。頼めなかったとき・失敗したときは、しぐさだけをする。
 
 ## LLM のサーバー(llama-server)
 
@@ -256,12 +280,12 @@ sequenceDiagram
 
 - **セリフの生成**の上の欄(`LinesPanel.tsx`)には次を出す。
   - いまの様子: 作っていない・LLM の用意を待っている・人がいるので待っている・作っている・全員分そろっている
-  - 作り置きの数: 全部の数と、まだ使っていない数、使える数
+  - 作り置きの数: 全部の数と、まだ使っていない数、使える数(押したときのひとことは別に出す)
   - 最後に作った時刻と最後の失敗
   - LLM とモデルの様子: 取得中は進み具合のバー
   - 置き場所: Redis か app のメモリか
   - 様子は `lines.status` のイベントで変わるたびに届く。
-- **試しに作る**は、状態と名前(空なら一覧の最初の人)を選んで、保存してある設定で 1 つ作り、読み上げる。
+- **試しに作る**は、状態と名前(空なら一覧の最初の人)を選んで、保存してある設定で 1 つ作り、読み上げる。「押したとき」を選ぶと、押したときのひとことを作る(名前は使わない。`POST /api/lines/try { kind: "click" }`)。
   - できたセリフ、使えなかった理由と LLM が返したもの、かかった時間、渡した天気とニュースを出す。作ったものは置いておかない。
   - セリフを作る設定と読み上げがオンのときだけ使える。モデルを取得している途中は 503 を返す。
 - **話題**の上の欄(`TopicsPanel.tsx`)は、いま LLM に渡せる天気の文と、使える見出し(先頭 8 件)・外した数・取れなかったフィードを出す。「今すぐ取り直す」で取り直す。

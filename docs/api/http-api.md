@@ -108,6 +108,7 @@ zod のメッセージは日本語にしてある(`packages/contracts/src/index.
 | POST     | `/api/tts/speak`            | JSON `ttsSpeakSchema`                             | 200 `audio/wav`            | 400, 503                      | 同上                           |
 | GET      | `/api/lines`                | なし                                              | 200 `LinesStatus`          | —                             | `modules/lines/routes.ts`      |
 | POST     | `/api/lines/speak`          | JSON `lineSpeakSchema`                            | 200 `audio/wav` / 204      | 400, 404, 503                 | 同上                           |
+| POST     | `/api/lines/click`          | JSON `lineClickSchema`                            | 200 `audio/wav` / 204      | 400, 503                      | 同上                           |
 | POST     | `/api/lines/activity`       | なし                                              | 204                        | —                             | 同上                           |
 | POST     | `/api/lines/try`            | JSON `lineTrySchema`                              | 200 `LineTryResponse`      | 400, 409, 503                 | 同上                           |
 | GET      | `/api/lines/topics`         | なし                                              | 200 `TopicsStatus`         | —                             | 同上                           |
@@ -469,14 +470,18 @@ VOICEVOX Engine への中継。仕組みは [効果音と読み上げ](../audio/
 
 `apps/server/src/modules/lines/routes.ts`。仕組みは [セリフの作り置き](../audio/lines.md) にある。
 
-- **`GET /api/lines`**: 作り置きの様子(`LinesStatus`)。`llm` は LLM とモデルの様子、`activity` はいま何をしているか、`total`・`ready`・`fresh` は全部の数・使える数・まだ使っていない数。
+- **`GET /api/lines`**: 作り置きの様子(`LinesStatus`)。`llm` は LLM とモデルの様子、`activity` はいま何をしているか、`total`・`ready`・`fresh` は全部の数・使える数・まだ使っていない数。`click` は押したときのひとことの同じ 3 つの数(作らない設定なら `total` は 0)。
 - **`POST /api/lines/speak`**: body `{ memberId, status }`(`lineSpeakSchema`)。その人・その状態で読み上げる音声(WAV、`Cache-Control: no-store`)を返す。応答のヘッダー `X-Line-Source` は、作り置きのセリフを使ったら `generated`、「読み上げ」の文を使ったら `template`。
   - その人がいなければ 404 `{"error": "その人はいません"}`。
   - その状態の「読み上げ」の文(`tts.phrases`)が空なら 204(読み上げない)。
   - VOICEVOX に届かなければ 503。
   - 作り置きを使ったら、そのセリフを「使った」にする(次に人がいない間に作り直す)。
+- **`POST /api/lines/click`**: body `{ model? }`(`lineClickSchema`、`model` はいま出ているキャラクタのモデルの ID、64 文字まで)。キャラクタを押したときのひとことを、そのモデルの声で読んだ音声(WAV、`Cache-Control: no-store`)を返す。`X-Line-Source` は、作り置きを使ったら `generated`、`character.clickPhrases` の文を使ったら `template`。
+  - 読み上げがオフか、作り置きも `character.clickPhrases` もなければ 204(鳴らさない)。
+  - VOICEVOX に届かなければ 503。
+  - 作り置きを使ったら、そのひとことを「使った」にする(次に人がいない間に作り直す)。
 - **`POST /api/lines/activity`**: キオスクに人がいる(顔が映った・画面に触れた)。サーバーは作りかけのセリフを止め、設定 `lines.idleAfterSeconds` の間は作らない。204。
-- **`POST /api/lines/try`**: body `{ status, name }`(`lineTrySchema`、`name` は 1〜40 文字)。保存してある設定で 1 つ作り、`LineTryResponse`(`text`: 名前を入れたセリフか `null`、`raw`: LLM が返したもの、`problem`: 使えない理由、`elapsedMs`、渡した `weather`・`news`)を返す。作ったものは置いておかない。
+- **`POST /api/lines/try`**: body `{ status, name }`(`lineTrySchema`、`name` は 1〜40 文字)か、押したときのひとことなら `{ kind: "click" }`(名前は入れない)。保存してある設定で 1 つ作り、`LineTryResponse`(`text`: 名前を入れたセリフか `null`、`raw`: LLM が返したもの、`problem`: 使えない理由、`elapsedMs`、渡した `weather`・`news`)を返す。作ったものは置いておかない。
   - 「セリフを作る」か読み上げがオフなら 409、ほかで試している途中も 409。
   - LLM の用意ができていない(取得中・届かない)、時間切れ、LLM がエラーを返したときは 503。
 - **`GET /api/lines/topics`**: いま LLM に渡せる天気の文とニュースの見出し(`TopicsStatus`)。
@@ -603,6 +608,7 @@ if (res.ok) {
 | `GET /api/tts/speakers`                                   | `apps/kiosk/src/features/settings/fields/SpeakerSelect.tsx` | 設定画面に「声」の欄を出したとき                                                                |
 | `POST /api/tts/speak`                                     | `apps/kiosk/src/features/sound/speech.ts`                   | 状態を変えたとき(セリフの生成がオフか、`/api/lines/speak` が失敗したとき)と、設定画面の試し聞き |
 | `POST /api/lines/speak`                                   | `apps/kiosk/src/features/lines/speakLine.ts`                | 状態を変えたとき(セリフの生成がオンのとき)                                                      |
+| `POST /api/lines/click`                                   | `apps/kiosk/src/features/lines/speakLine.ts`                | キャラクタの体を押したとき(読み上げがオンで、ほかの声が鳴っていないとき)                        |
 | `POST /api/lines/activity`                                | `apps/kiosk/src/features/lines/presence.ts`                 | 顔が映った・画面に触れたとき、本人確認・メンバーの操作・登録の画面の間(10 秒に 1 回まで)        |
 | `GET /api/lines`、`POST /api/lines/try`                   | `apps/kiosk/src/features/lines/LinesPanel.tsx`              | 設定の「セリフの生成」を開いたとき、「作って聞く」を押したとき                                  |
 | `GET /api/lines/topics`、`POST /api/lines/topics/refresh` | `apps/kiosk/src/features/lines/TopicsPanel.tsx`             | 設定の「話題」を開いたとき、「今すぐ取り直す」を押したとき                                      |

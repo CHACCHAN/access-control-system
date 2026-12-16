@@ -10,6 +10,7 @@ export function nodeText(node: FieldNode): string {
   const parts = [node.title, node.description ?? ""];
   if (node.kind === "enum") parts.push(...node.options.map((option) => option.label));
   if (node.kind === "object") parts.push(...node.children.map((child) => nodeText(child.node)));
+  if (node.kind === "array") parts.push(nodeText(node.item));
   return parts.join(" ");
 }
 

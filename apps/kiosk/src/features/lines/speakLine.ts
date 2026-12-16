@@ -18,3 +18,17 @@ export async function speakLine(
   await sound.playVoice(await res.arrayBuffer());
   return source;
 }
+
+/**
+ * キャラクタを押したときのひとことを読む(POST /api/lines/click)。model はいま出ているモデルの ID で、その声で読む。
+ * サーバーは、作り置きのひとことがあればその音声を、なければ「押したときの文」から選んで読んだ音声を返す。
+ * 読むものがなければ null。うまくいかなければ例外
+ */
+export async function speakClick(model: string): Promise<LineSource | null> {
+  const res = await api.lines.click.$post({ json: { model } });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error(`ひとことを読み上げられませんでした (HTTP ${res.status})`);
+  const source = res.headers.get("X-Line-Source") === "generated" ? "generated" : "template";
+  await sound.playVoice(await res.arrayBuffer());
+  return source;
+}

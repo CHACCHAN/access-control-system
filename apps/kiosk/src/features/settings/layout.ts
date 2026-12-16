@@ -29,7 +29,7 @@ export interface LayoutPage {
   groups: LayoutGroup[];
   /** 項目の上(top)と下(bottom)に出す、いまの様子や操作の欄 */
   panels?: {
-    top?: "upstream" | "update" | "power" | "lines" | "topics";
+    top?: "upstream" | "update" | "power" | "lines" | "topics" | "character";
     bottom?: "about" | "logs";
   };
 }
@@ -196,6 +196,155 @@ export const settingsLayout: LayoutCategory[] = [
     ],
   },
   {
+    title: "キャラクタ",
+    pages: [
+      fromSection(
+        "character",
+        [
+          {
+            keys: ["character.enabled", "character.colorMode"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "立つ場所",
+            keys: ["character.floor", "character.areaStart", "character.areaEnd"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "歩き方",
+            keys: ["character.pauseMinSeconds", "character.pauseMaxSeconds", "character.walkYaw"],
+            advanced: ["character.minWalk", "character.turnSeconds"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "寄り道",
+            keys: [
+              "character.visits",
+              "character.visitPercent",
+              "character.visitWatch",
+              "character.visitClimb",
+            ],
+            advanced: [
+              "character.visitMinSeconds",
+              "character.visitMaxSeconds",
+              "character.climbSpeed",
+            ],
+            enabledBy: "character.visits",
+          },
+          {
+            title: "まばたき",
+            keys: [],
+            advanced: ["character.blinkMinSeconds", "character.blinkMaxSeconds"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "光",
+            keys: [
+              "character.exposure",
+              "character.environmentLight",
+              "character.keyLight",
+              "character.shadowOpacity",
+            ],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "描き方",
+            keys: ["character.renderScale", "character.maxFps"],
+            advanced: ["character.fov"],
+            enabledBy: "character.enabled",
+          },
+        ],
+        { panels: { top: "character" } },
+      ),
+      {
+        id: "characterReactions",
+        title: "反応",
+        panels: { top: "character" },
+        description:
+          "本人確認や状態の変更に合わせたしぐさ、本人確認の画面での定位置、押したときのひとこと、前に立った人への顔の向け方、声に合わせた口の動き、掴まれたときの動き",
+        groups: [
+          {
+            title: "しぐさ",
+            keys: ["character.confirmGesture", "character.statusGestures"],
+            advanced: ["character.gestureSpeed", "character.gestureFiles"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "定位置",
+            keys: [
+              "character.home",
+              "character.homeOpacity",
+              "character.homeSize",
+              "character.homeAlign",
+            ],
+            enabledBy: "character.home",
+          },
+          {
+            title: "押したとき",
+            keys: ["character.click", "character.clickGestures", "character.clickPhrases"],
+            advanced: ["character.clickCooldownSeconds"],
+            enabledBy: "character.click",
+          },
+          {
+            title: "顔を向ける",
+            keys: ["character.lookAtFace", "character.lookMaxAngle"],
+            advanced: ["character.lookDistance", "character.lookSpread", "character.lookHeight"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "口の動き",
+            keys: ["character.lipSync"],
+            advanced: ["character.lipSyncThreshold"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "掴んだとき",
+            keys: [
+              "character.grab",
+              "character.throwStrength",
+              "character.gravity",
+              "character.bounce",
+            ],
+            advanced: [
+              "character.grabHoldMs",
+              "character.grabMoveDistance",
+              "character.swingDamping",
+              "character.recoverSeconds",
+              "character.flailSpeed",
+            ],
+            enabledBy: "character.enabled",
+          },
+        ],
+      },
+      {
+        id: "characterSwitch",
+        title: "切り替え",
+        panels: { top: "character" },
+        description:
+          "場面・曜日・時間帯ごとに出すモデルと、入れ替わるときの見せ方。モデルごとの声は「モデル」で決める",
+        groups: [
+          {
+            keys: ["character.model", "character.rules"],
+            enabledBy: "character.enabled",
+          },
+          {
+            title: "入れ替わり方",
+            keys: ["character.swapEffect", "character.swapSeconds"],
+            advanced: ["character.swapParticles", "character.statusSceneSeconds"],
+            enabledBy: "character.enabled",
+          },
+        ],
+      },
+      {
+        id: "characterModels",
+        title: "モデル",
+        panels: { top: "character" },
+        description: "キャラクタに使う VRM モデル。モデルごとに、画面での大きさと歩く速さを決める",
+        groups: [{ keys: ["character.models"] }],
+      },
+    ],
+  },
+  {
     title: "声と音",
     pages: [
       fromSection("sound", [
@@ -244,6 +393,17 @@ export const settingsLayout: LayoutCategory[] = [
             title: "セリフの中身",
             keys: ["lines.situations", "lines.maxLength", "lines.systemPrompt"],
             advanced: ["lines.userPrompt"],
+            enabledBy: "lines.enabled",
+          },
+          {
+            title: "押したときのひとこと",
+            keys: [
+              "lines.clickEnabled",
+              "lines.clickCount",
+              "lines.clickMaxLength",
+              "lines.clickSystemPrompt",
+            ],
+            advanced: ["lines.clickUserPrompt"],
             enabledBy: "lines.enabled",
           },
           {

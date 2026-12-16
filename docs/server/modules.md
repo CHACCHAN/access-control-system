@@ -240,14 +240,14 @@ devcontainer(`.devcontainer/compose.yaml`)では、`DATABASE_URL=postgresql://ac
 
 ### lines(セリフの作り置き)
 
-| 項目                 | 内容                                                                                                                                                     |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 場所                 | `apps/server/src/modules/lines/`                                                                                                                         |
-| 依存                 | `settings`、`bus`、`members`、`tts`、`llmUrl`(env の `LLM_URL`)、`redisUrl`(env の `REDIS_URL`)。テストでは `llm`・`store`・`topics`・`now` を差し替える |
-| 公開インターフェース | `LinesService`(`status()`、`speak()`、`activity()`、`try()`、`topics`)、例外 `LinesError`                                                                |
-| ルート               | `GET /api/lines`、`POST /api/lines/speak`、`POST /api/lines/activity`、`POST /api/lines/try`、`GET /api/lines/topics`、`POST /api/lines/topics/refresh`  |
+| 項目                 | 内容                                                                                                                                                                             |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 場所                 | `apps/server/src/modules/lines/`                                                                                                                                                 |
+| 依存                 | `settings`、`bus`、`members`、`tts`、`llmUrl`(env の `LLM_URL`)、`redisUrl`(env の `REDIS_URL`)。テストでは `llm`・`store`・`topics`・`now` を差し替える                         |
+| 公開インターフェース | `LinesService`(`status()`、`speak()`、`click()`、`activity()`、`try()`、`topics`)、例外 `LinesError`                                                                             |
+| ルート               | `GET /api/lines`、`POST /api/lines/speak`、`POST /api/lines/click`、`POST /api/lines/activity`、`POST /api/lines/try`、`GET /api/lines/topics`、`POST /api/lines/topics/refresh` |
 
-- 人がいない間に、全員分 × 状態ごとのセリフを LLM で作り、VOICEVOX の音声と一緒に Redis(なければメモリ)に置く。使ったら作り直す。
+- 人がいない間に、全員分 × 状態ごとのセリフと、キャラクタを押したときのひとことを LLM で作り、VOICEVOX の音声と一緒に Redis(なければメモリ)に置く。使ったら作り直す。
 - 作るのは `createRunner` で 1 本ずつ。人がいる知らせ(`activity()`)が来たら、作りかけの LLM への要求を `AbortController` で切る。
 - 天気とニュース(`topics.ts`)は、セリフを作る設定がオンの間だけ取りに行く。
 - 詳しくは [セリフの作り置き](../audio/lines.md) にある。

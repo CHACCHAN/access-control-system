@@ -76,24 +76,33 @@ const ACTIVITY_TEXT: Record<LinesStatus["activity"], string> = {
   done: "全員分そろっています",
 };
 
+/** 試すセリフ: 状態ごとのセリフか、キャラクタを押したときのひとこと */
+type TryKind = AttendanceStatus | "click";
+
 /** 今の設定で 1 つ作って読み上げる */
 function TryLine({ settings, status }: { settings: Settings; status: LinesStatus }) {
   const { members } = useMembers();
-  const [state, setState] = useState<AttendanceStatus>("present");
+  const [kind, setKind] = useState<TryKind>("present");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<LineTryResponse | null>(null);
   const fallbackName = members?.[0]?.name ?? "";
   const usedName = name.trim() || fallbackName;
-  const canTry = status.enabled && status.ttsEnabled && usedName !== "" && !busy;
+  const click = kind === "click";
+  const canTry = status.enabled && status.ttsEnabled && (click || usedName !== "") && !busy;
+  const kinds: { value: TryKind; label: string }[] = [
+    ...ATTENDANCE_STATUSES.map((s) => ({ value: s, label: settings.status.labels[s] })),
+    { value: "click", label: "押したとき" },
+  ];
 
   const run = async () => {
     setBusy(true);
     setError(null);
     setResult(null);
     try {
-      const res = await api.lines.try.$post({ json: { status: state, name: usedName } });
+      const json = click ? { kind: "click" as const } : { status: kind, name: usedName };
+      const res = await api.lines.try.$post({ json });
       if (!res.ok) throw new Error(await errorOf(res));
       const body = await res.json();
       setResult(body);
@@ -114,20 +123,20 @@ function TryLine({ settings, status }: { settings: Settings; status: LinesStatus
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-4">
         <fieldset className="flex gap-2">
-          <legend className="sr-only">状態</legend>
-          {ATTENDANCE_STATUSES.map((s) => (
+          <legend className="sr-only">どのセリフ</legend>
+          {kinds.map((k) => (
             <button
-              key={s}
+              key={k.value}
               type="button"
-              aria-pressed={state === s}
-              onClick={() => setState(s)}
-              className={`btn px-5 py-2 ${state === s ? "btn-solid" : ""}`}
+              aria-pressed={kind === k.value}
+              onClick={() => setKind(k.value)}
+              className={`btn px-5 py-2 ${kind === k.value ? "btn-solid" : ""}`}
             >
-              {settings.status.labels[s]}
+              {k.label}
             </button>
           ))}
         </fieldset>
-        <label className="flex items-center gap-3">
+        <label className={`flex items-center gap-3 ${click ? "invisible" : ""}`}>
           <span className="text-field/70">名前</span>
           <input
             value={name}
@@ -147,6 +156,7 @@ function TryLine({ settings, status }: { settings: Settings; status: LinesStatus
         </button>
       </div>
       {!status.enabled && <Note>「セリフを作る」をオンにして保存すると試せます</Note>}
+      {click && <Note>押したときのひとことには名前を入れません</Note>}
       {error && <p className="mt-3 font-medium text-warn-ink">{error}</p>}
       {result && (
         <dl className="mt-4">
@@ -189,6 +199,12 @@ export function LinesPanel({ settings }: { settings: Settings }) {
             <Note>
               {status.total} 件のうち、まだ使っていないもの {status.fresh} 件、使えるもの{" "}
               {status.ready} 件
+            </Note>
+          )}
+          {status.click.total > 0 && (
+            <Note>
+              押したときのひとこと: {status.click.total} 件のうち、まだ使っていないもの{" "}
+              {status.click.fresh} 件、使えるもの {status.click.ready} 件
             </Note>
           )}
           {status.lastGeneratedAt && (

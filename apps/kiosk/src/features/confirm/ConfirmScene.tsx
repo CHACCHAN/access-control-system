@@ -98,7 +98,8 @@ export function ConfirmScene({
         />
       </figure>
 
-      <div className="flex min-h-0 flex-col">
+      {/* キャラクタの定位置: この列の、状態のボタンより上に大きく出る */}
+      <div data-character-home className="flex min-h-0 flex-col">
         {text.lead && <p className="text-xl text-haze motion-safe:animate-fade">{text.lead}</p>}
         <h2
           id="confirm-name"
@@ -124,7 +125,7 @@ export function ConfirmScene({
           </p>
         )}
 
-        <div className="mt-auto grid grid-cols-3 gap-4">
+        <div data-character-home-floor className="mt-auto grid grid-cols-3 gap-4">
           {ATTENDANCE_STATUSES.map((status, index) => {
             const shapes = gesturesOn ? gesturesFor(settings, status) : [];
             const isCurrent = status === member.status;

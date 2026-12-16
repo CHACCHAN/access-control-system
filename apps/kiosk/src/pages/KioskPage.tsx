@@ -1,16 +1,17 @@
-import type { AttendanceStatus, StatusChange } from "@acs/contracts";
-import { useEffect, useState } from "react";
+import { type AttendanceStatus, characterVoice, type StatusChange } from "@acs/contracts";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "../api";
 import { ParticleField } from "../features/atmosphere/ParticleField";
 import { PhotoBackdrop } from "../features/backdrop/PhotoBackdrop";
 import { useCamera } from "../features/camera/useCamera";
+import type { CharacterCue } from "../features/character/options";
 import { ConfirmScene } from "../features/confirm/ConfirmScene";
 import { ScreenDimmer } from "../features/display/ScreenDimmer";
 import { useScreenIdle } from "../features/display/useScreenIdle";
 import { useGesture } from "../features/gesture/useGesture";
 import { usePresenceReport } from "../features/lines/presence";
-import { speakLine } from "../features/lines/speakLine";
+import { speakClick, speakLine } from "../features/lines/speakLine";
 import { MemberBoard } from "../features/members/MemberBoard";
 import { MemberSheet } from "../features/members/MemberSheet";
 import { useMembers } from "../features/members/MembersProvider";
@@ -29,6 +30,9 @@ import { fill } from "../shared/text";
 import { useMotion, usePalette } from "../shared/theme/Theme";
 
 type StatusTrigger = StatusChange["trigger"];
+
+/** キャラクタは Three.js ごと遅れて読み込む(待ち受けの画面を先に出すため) */
+const CharacterLayer = lazy(() => import("../features/character/CharacterLayer"));
 
 /** 時計。数字が変わった桁だけ、下から繰り上がる */
 function Clock() {
@@ -76,6 +80,16 @@ function Today() {
   );
 }
 
+/** いちばん大きな顔の中心を、映像の中の位置(0〜1。画面と同じく鏡に映した向き)で返す */
+function faceSpot(
+  face: { bbox: readonly [number, number, number, number] } | null,
+  video: { width: number; height: number },
+) {
+  if (!face || video.width <= 0 || video.height <= 0) return null;
+  const [x1, y1, x2, y2] = face.bbox;
+  return { x: 1 - (x1 + x2) / 2 / video.width, y: (y1 + y2) / 2 / video.height };
+}
+
 export function KioskPage() {
   const settings = useSettings();
   if (!settings) {
@@ -96,6 +110,8 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
   /** 一覧で押して開いたメンバーの ID(メンバーの操作の画面) */
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
+  /** キャラクタに知らせた最後の出来事(状態を変えた) */
+  const [characterCue, setCharacterCue] = useState<CharacterCue | null>(null);
   // 一覧が変わったら、本人確認中の人の情報(今の状態など)も新しくする
   const current = confirming && (members?.find((m) => m.id === confirming.id) ?? null);
   const sheetMember = sheetId ? (members?.find((m) => m.id === sheetId) ?? null) : null;
@@ -180,6 +196,14 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
 
   const { appearance, kioskText } = settings;
 
+  /** キャラクタの体を押した。読み上げが鳴っていなければ、ひとことを読む(いま出ているモデルの声で) */
+  const poke = (model: string) => {
+    if (!settings.tts.enabled || sound.speaking()) return;
+    speakClick(model).catch((error) =>
+      console.warn("[lines] 押したときのひとことを読めませんでした", error),
+    );
+  };
+
   const close = (member: Member, reason: "status" | "reject") => {
     hold(member.id, reason);
     setConfirming(null);
@@ -188,17 +212,20 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
   const applyStatus = async (member: Member, status: AttendanceStatus, trigger: StatusTrigger) => {
     close(member, "status");
     setSheetId(null);
+    setCharacterCue({ id: Date.now(), status });
     if (settings.tts.enabled) {
       const text = fill(settings.tts.phrases[status], { name: member.name }).trim();
       const warn = (error: unknown) => console.warn("[tts] 読み上げられませんでした", error);
+      // キャラクタの切り替えのルールで、この状態を選んだときに出るモデルの声で読む(サーバーも同じ声を選ぶ)
+      const voice = characterVoice(settings.character, status, new Date());
       if (text && settings.lines.enabled) {
         // 作り置きのセリフ(なければサーバーが「読み上げ」の文を読む)。サーバーに頼めなければ、ここで文を読む
         speakLine(member.id, status).catch((error) => {
           console.warn("[lines] セリフを読み上げられませんでした", error);
-          speak(text).catch(warn);
+          speak(text, voice).catch(warn);
         });
       } else if (text) {
-        speak(text).catch(warn);
+        speak(text, voice).catch(warn);
       }
     }
     // 記録できなかったときは、画面の下にお知らせを出す(選んだ人が気づけるように)
@@ -279,7 +306,10 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
               下端は溶かして消し、最後の行がその陰に残らないよう同じだけ下に余白を足す
             */}
             {/* 行を押したときの地は左右にはみ出すので、左にも同じだけ余白を足す */}
-            <div className="scroll-fade -mr-8 -ml-3 min-h-0 overflow-y-auto pr-[calc(2rem-9px)] pb-12 pl-3 [scrollbar-gutter:stable]">
+            <div
+              data-character-spot="climb"
+              className="scroll-fade -mr-8 -ml-3 min-h-0 overflow-y-auto pr-[calc(2rem-9px)] pb-12 pl-3 [scrollbar-gutter:stable]"
+            >
               <MemberBoard
                 members={members ?? []}
                 settings={settings}
@@ -315,6 +345,25 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
           onSelect={(status) => void applyStatus(sheetMember, status, "board")}
           onClose={() => setSheetId(null)}
         />
+      )}
+
+      {settings.character.enabled && (
+        <Suspense fallback={null}>
+          <CharacterLayer
+            character={settings.character}
+            grainSize={appearance.grainSize}
+            palette={palette}
+            motion={motion}
+            paused={screenOff}
+            grabbable={!busy}
+            attention={confirming !== null}
+            home={Boolean(current) || Boolean(sheetMember)}
+            cue={characterCue}
+            gaze={faceSpot(recognition.primary, recognition.video)}
+            onPoke={poke}
+            liveInUi
+          />
+        </Suspense>
       )}
 
       {notice && (

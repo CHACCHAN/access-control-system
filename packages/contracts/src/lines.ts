@@ -16,12 +16,28 @@ export type LineSpeakRequest = z.infer<typeof lineSpeakSchema>;
 /** /api/lines/speak の応答の X-Line-Source: 作り置きを使ったか、「読み上げ」の文を使ったか */
 export type LineSource = "generated" | "template";
 
-/** POST /api/lines/try: 今の設定で 1 つ作ってみる(設定画面の「試しに作る」) */
-export const lineTrySchema = z.object({
-  status: attendanceStatusSchema,
-  /** {name} に入れる名前 */
-  name: z.string().trim().min(1).max(40),
+/**
+ * POST /api/lines/click: キャラクタを押したときのひとことを読んだ音声(WAV)を返す。
+ * model は、いま出ているモデルの ID(その声で読む)。読まないときは 204
+ */
+export const lineClickSchema = z.object({
+  model: z.string().max(64).optional(),
 });
+export type LineClickRequest = z.infer<typeof lineClickSchema>;
+
+/**
+ * POST /api/lines/try: 今の設定で 1 つ作ってみる(設定画面の「試しに作る」)。
+ * kind を省くか status なら状態ごとのセリフ、click ならキャラクタを押したときのひとこと
+ */
+export const lineTrySchema = z.union([
+  z.object({
+    kind: z.literal("status").optional(),
+    status: attendanceStatusSchema,
+    /** {name} に入れる名前 */
+    name: z.string().trim().min(1).max(40),
+  }),
+  z.object({ kind: z.literal("click") }),
+]);
 export type LineTryRequest = z.infer<typeof lineTrySchema>;
 
 export interface LineTryResponse {
@@ -79,6 +95,8 @@ export interface LinesStatus {
   ready: number;
   /** まだ使っていない、新しいセリフの数 */
   fresh: number;
+  /** キャラクタを押したときのひとこと(作る設定がオフなら total は 0) */
+  click: { total: number; ready: number; fresh: number };
   lastGeneratedAt: string | null;
   /** 最後に失敗したこと(うまく作れたら消す) */
   lastError: { message: string; at: string } | null;

@@ -79,7 +79,11 @@ export function ScannerPanel({
         </div>
       )}
 
-      <figure className="relative min-h-56 flex-1 overflow-hidden rounded-[3px] bg-deep">
+      {/* キャラクタが前まで来て、腕を組んで眺める(寄り道) */}
+      <figure
+        data-character-spot="watch"
+        className="relative min-h-56 flex-1 overflow-hidden rounded-[3px] bg-deep"
+      >
         {camera === "live" ? (
           <>
             <CyanotypeCamera

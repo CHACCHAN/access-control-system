@@ -8,3 +8,5 @@
 *.ico  binary
 *.onnx binary
 *.wasm binary
+*.vrm  binary
+*.vrma binary

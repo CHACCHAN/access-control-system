@@ -20,6 +20,9 @@ class SoundPlayer {
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
   /** 鳴っている読み上げ */
   private voice: AudioBufferSourceNode | null = null;
+  /** 読み上げの声の大きさを測る(キャラクタの口の動きに使う) */
+  private analyser: AnalyserNode | null = null;
+  private samples: Float32Array<ArrayBuffer> | null = null;
 
   configure(options: SoundSettings) {
     this.saved = options;
@@ -54,13 +57,42 @@ class SoundPlayer {
     const buffer = await context.decodeAudioData(data);
     this.voice?.stop();
     const source = new AudioBufferSourceNode(context, { buffer });
-    source.connect(context.destination);
+    source.connect(this.voiceOutput(context));
     source.onended = () => {
       source.disconnect();
       if (this.voice === source) this.voice = null;
     };
     source.start();
     this.voice = source;
+  }
+
+  /**
+   * いま鳴っている読み上げの声の大きさ(0〜1。波形の二乗平均平方根)。鳴っていなければ 0。
+   * 画面を描くたびに呼べるくらい軽い
+   */
+  voiceLevel() {
+    const { analyser, samples } = this;
+    if (!this.voice || !analyser || !samples) return 0;
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const v of samples) sum += v * v;
+    return Math.sqrt(sum / samples.length);
+  }
+
+  /** 読み上げの声が鳴っているか(言葉の合間の静かな所も含む) */
+  speaking() {
+    return this.voice !== null;
+  }
+
+  /** 読み上げをつなぐ先。声の大きさを測ってから、スピーカーへ流す */
+  private voiceOutput(context: AudioContext): AudioNode {
+    if (!this.analyser || this.analyser.context !== context) {
+      // 1024 サンプル(48 kHz で約 21 ミリ秒)ごとに測る
+      this.analyser = new AnalyserNode(context, { fftSize: 1024 });
+      this.analyser.connect(context.destination);
+      this.samples = new Float32Array(this.analyser.fftSize);
+    }
+    return this.analyser;
   }
 
   /** ふつうのボタンの音。設定で切れる */

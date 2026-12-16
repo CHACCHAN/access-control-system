@@ -4,8 +4,8 @@ import { z } from "zod";
 /**
  * 作り置きのセリフと音声の置き場所。REDIS_URL があれば Redis、なければ app のメモリ(再起動で消える)。
  *
- * Redis では、セリフをハッシュ `acs:lines`(フィールドは `<メンバーの ID>:<状態>`)に JSON で、
- * 音声(WAV)を `acs:lines:audio:<メンバーの ID>:<状態>` に置く。
+ * Redis では、セリフをハッシュ `acs:lines`(フィールドは `<メンバーの ID>:<状態>`、押したときの
+ * ひとことは `click:<番号>`)に JSON で、音声(WAV)を `acs:lines:audio:<フィールド>` に置く。
  */
 
 export const storedLineSchema = z.object({

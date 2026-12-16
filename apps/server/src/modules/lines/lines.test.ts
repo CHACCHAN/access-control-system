@@ -78,6 +78,16 @@ describe("セリフの検査", () => {
     expect(checkLine("{name}さん https://example.com", 60)).toContain("URL");
     expect(checkLine("{name}さん🎉", 60)).toContain("絵文字");
   });
+
+  test("押したときのひとことは、名前の置き場所を含まないものだけ使う", () => {
+    expect(checkLine("わっ、びっくりした", 30, false)).toBeNull();
+    expect(checkLine("{name}さん、こんにちは", 30, false)).toContain("名前は使えません");
+    expect(checkLine("わっ{weather}", 30, false)).toContain("{ }");
+    expect(parseLine('{"text":"くすぐったいよ"}', 30, false)).toEqual({
+      line: "くすぐったいよ",
+      problem: null,
+    });
+  });
 });
 
 // ---- 話題 ----
@@ -246,6 +256,8 @@ function fakeSettings(patch: (s: Settings) => void = () => {}) {
   settings.lines.enabled = true;
   settings.tts.enabled = true;
   settings.lines.idleAfterSeconds = 20;
+  // 押したときのひとことは、それを見るテストだけで作る
+  settings.lines.clickEnabled = false;
   patch(settings);
   const service: SettingsService = {
     current: () => settings,
@@ -301,11 +313,11 @@ function fakeLlm(): FakeLlm {
 const decode = (wav: Uint8Array) => new TextDecoder().decode(wav);
 
 function fakeTts() {
-  const calls: { text: string; cache: boolean | undefined }[] = [];
+  const calls: { text: string; cache: boolean | undefined; speaker: number | undefined }[] = [];
   const tts: TtsService = {
     speakers: async () => [],
-    async synthesize(text, _voice, options) {
-      calls.push({ text, cache: options?.cache });
+    async synthesize(text, voice, options) {
+      calls.push({ text, cache: options?.cache, speaker: voice?.speaker });
       return new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
     },
   };
@@ -413,6 +425,47 @@ describe("セリフの作り置き", () => {
     await until(() => t.lines.status().fresh === 6, "作り直し終わる");
     const second = await t.lines.speak(A, "present");
     expect(decode(second?.wav ?? new Uint8Array())).toBe("山田さん、セリフ7");
+  });
+
+  test("キャラクタの切り替えのルールで選ばれるモデルの声で読み、声が変わったら音声を作り直す", async () => {
+    const t = setup({
+      patch: (s) => {
+        s.character.models = s.character.models.map((m) =>
+          m.id === "heroic" ? { ...m, ownVoice: true, speaker: 13 } : m,
+        );
+        // 帰宅を選んだときは、10 時台だけマッチョ
+        s.character.rules = [
+          {
+            scene: "left",
+            days: [0, 1, 2, 3, 4, 5, 6],
+            from: "10:00",
+            to: "11:00",
+            models: ["heroic"],
+            rotation: "minutes",
+            rotationMinutes: 30,
+          },
+        ];
+      },
+    });
+    t.lines.start();
+    await until(() => t.lines.status().activity === "done", "そろう");
+    const left = t.calls.filter((c) => c.text.includes("セリフ") && c.speaker === 13);
+    expect(left).toHaveLength(2);
+    expect(t.calls.filter((c) => c.speaker === undefined)).toHaveLength(4);
+
+    // 置いておいた音声がいまの声と同じなので、そのまま返す
+    const synthesized = t.calls.length;
+    await t.lines.speak(A, "left");
+    expect(t.calls.length).toBe(synthesized);
+
+    // 11 時を過ぎると、帰宅のセリフは「読み上げ」の設定の声で作り直す
+    t.advance(60 * 60_000);
+    await until(
+      () => t.calls.slice(synthesized).filter((c) => c.speaker === undefined).length >= 2,
+      "作り直す",
+    );
+    const result = await t.lines.speak(B, "left");
+    expect(result?.source).toBe("generated");
   });
 
   test("作り置きがなければ「読み上げ」の文を読み、その文が空の状態は読み上げない", async () => {
@@ -534,6 +587,99 @@ describe("セリフの作り置き", () => {
     await until(() => t.lines.status().llm.state === "unreachable", "届かない");
   });
 
+  /** 押したときのひとことの指示なら名前のない文を、それ以外は名前のある文を返す */
+  const replyByPrompt = (llm: FakeLlm) => (n: number) =>
+    llm.requests.at(-1)?.system === DEFAULT_SETTINGS.lines.clickSystemPrompt
+      ? JSON.stringify({ text: `わっ${n}` })
+      : JSON.stringify({ text: `{name}さん、セリフ${n}` });
+
+  test("押したときのひとことも作り、押すと作り置きから読んで、読んだものから作り直す", async () => {
+    const t = setup({
+      patch: (s) => {
+        s.lines.clickEnabled = true;
+        s.lines.clickCount = 2;
+      },
+    });
+    t.llm.reply = replyByPrompt(t.llm);
+    t.lines.start();
+    await until(() => t.lines.status().activity === "done", "そろう");
+    expect(t.lines.status().click).toEqual({ total: 2, ready: 2, fresh: 2 });
+    // 状態ごとのセリフを先に作る
+    expect(t.llm.requests).toHaveLength(8);
+    expect(t.llm.requests.slice(6).every((r) => r.maxLength === 30)).toBe(true);
+    expect([...(await t.store.all()).keys()]).toEqual(
+      expect.arrayContaining(["click:0", "click:1"]),
+    );
+    const synthesized = t.calls.length;
+
+    const first = await t.lines.click("standard");
+    expect(first?.source).toBe("generated");
+    const text = decode(first?.wav ?? new Uint8Array());
+    expect(text).toMatch(/^わっ\d$/);
+    // 同じ声なので、置いておいた音声を返した
+    expect(t.calls.length).toBe(synthesized);
+    // 続けて押すと、もう 1 つの方を読む
+    const second = await t.lines.click("standard");
+    expect(decode(second?.wav ?? new Uint8Array())).not.toBe(text);
+
+    await until(() => t.llm.requests.length === 10, "読んだものを作り直す");
+    await until(() => t.lines.status().click.fresh === 2, "作り直し終わる");
+  });
+
+  test("押したときに別の声のモデルが出ていれば、その声で読み直す", async () => {
+    const t = setup({
+      patch: (s) => {
+        s.lines.clickEnabled = true;
+        s.lines.clickCount = 1;
+        const chibi = s.character.models.find((m) => m.id === "chibi");
+        if (chibi) Object.assign(chibi, { ownVoice: true, speaker: 7 });
+      },
+    });
+    t.llm.reply = replyByPrompt(t.llm);
+    t.lines.start();
+    await until(() => t.lines.status().activity === "done", "そろう");
+    const result = await t.lines.click("chibi");
+    expect(result?.source).toBe("generated");
+    expect(t.calls.at(-1)).toMatchObject({ speaker: 7 });
+  });
+
+  test("作り置きがなければ「押したときの文」から選び、空なら読まない", async () => {
+    const t = setup({
+      patch: (s) => {
+        s.lines.enabled = false;
+        s.character.clickPhrases = "わっ\n\n  ";
+      },
+    });
+    const result = await t.lines.click("standard");
+    expect(result?.source).toBe("template");
+    expect(decode(result?.wav ?? new Uint8Array())).toBe("わっ");
+    t.settings.character.clickPhrases = "";
+    expect(await t.lines.click("standard")).toBeNull();
+    t.settings.tts.enabled = false;
+    t.settings.character.clickPhrases = "わっ";
+    expect(await t.lines.click("standard")).toBeNull();
+  });
+
+  test("作っておく数を減らしたら、多いぶんを消す", async () => {
+    const t = setup({
+      patch: (s) => {
+        s.lines.clickEnabled = true;
+        s.lines.clickCount = 3;
+      },
+    });
+    t.llm.reply = replyByPrompt(t.llm);
+    t.lines.start();
+    await until(() => t.lines.status().click.ready === 3, "そろう");
+    t.settings.lines.clickCount = 1;
+    await t.bus.emit("settings.changed", { keys: ["lines.clickCount"] });
+    await until(() => t.lines.status().click.total === 1, "数が変わる");
+    const clicks = async () =>
+      [...(await t.store.all()).keys()].filter((slot) => slot.startsWith("click:"));
+    const deadline = Date.now() + 2000;
+    while ((await clicks()).length !== 1 && Date.now() < deadline) await Bun.sleep(2);
+    expect(await clicks()).toEqual(["click:0"]);
+  });
+
   test("試しに作るときは、作り置きを止めて先に作る", async () => {
     const t = setup();
     t.llm.hold = true;
@@ -544,5 +690,13 @@ describe("セリフの作り置き", () => {
     expect(result.text).toMatch(/^テストさん、セリフ\d$/);
     expect(result.problem).toBeNull();
     expect(t.llm.requests[1]?.user).toContain(DEFAULT_SETTINGS.lines.situations.away);
+  });
+
+  test("押したときのひとことも試せる(名前を入れない)", async () => {
+    const t = setup();
+    t.llm.reply = replyByPrompt(t.llm);
+    const result = await t.lines.try({ kind: "click" });
+    expect(result.text).toMatch(/^わっ\d$/);
+    expect(t.llm.requests.at(-1)?.system).toBe(DEFAULT_SETTINGS.lines.clickSystemPrompt);
   });
 });

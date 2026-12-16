@@ -1,4 +1,5 @@
 import type { SettingKey, Settings } from "@acs/contracts";
+import { CharacterPreview } from "../character/CharacterPreview";
 import { LogsPanel } from "../host/LogsPanel";
 import { PowerPanel } from "../host/PowerPanel";
 import { UpdatePanel } from "../host/UpdatePanel";
@@ -8,7 +9,7 @@ import { UpstreamPanel } from "../upstream/UpstreamPanel";
 import { AboutPanel } from "./AboutPanel";
 import { FieldInput } from "./fields/FieldInput";
 import type { LayoutCategory, LayoutGroup, LayoutPage } from "./layout";
-import { formFields } from "./schemaForm";
+import { formFields, isWide } from "./schemaForm";
 import type { SearchHit } from "./search";
 
 /** 項目の行を出すのに要る、設定画面の状態と操作 */
@@ -152,6 +153,7 @@ export function PageView(props: {
       {page.panels?.top === "power" && <PowerPanel />}
       {page.panels?.top === "lines" && <LinesPanel settings={settings} />}
       {page.panels?.top === "topics" && <TopicsPanel />}
+      {page.panels?.top === "character" && <CharacterPreview />}
       {page.groups.map((group, i) => (
         <GroupBlock key={group.title ?? i} group={group} keys={group.keys} rows={rows} showTitle />
       ))}
@@ -219,17 +221,19 @@ function FieldRow(props: { settingKey: SettingKey; rows: RowState; dimmed: boole
   const field = formFields.get(key);
   if (!field) return null;
   const error = rows.error(key);
+  // 一覧と表は、説明の下に横幅いっぱいで出す(右の列に押し込むと縦に長くなる)
+  const wide = isWide(field.node);
   return (
     <section
-      className={`relative grid gap-4 border-t border-dotted border-field/30 py-6 transition-opacity lg:grid-cols-[20rem_minmax(0,1fr)] lg:gap-10 ${
-        dimmed ? "opacity-45" : ""
-      }`}
+      className={`relative grid gap-4 border-t border-dotted border-field/30 py-6 transition-opacity ${
+        wide ? "" : "lg:grid-cols-[20rem_minmax(0,1fr)] lg:gap-10"
+      } ${dimmed ? "opacity-45" : ""}`}
     >
       {/* 未保存の変更がある項目は、左端に線を引く */}
       {rows.dirty(key) && (
         <span aria-hidden="true" className="absolute top-6 bottom-6 -left-5 w-[3px] bg-field" />
       )}
-      <div>
+      <div className={wide ? "max-w-3xl" : undefined}>
         <label htmlFor={key} className="text-lg font-medium">
           {field.node.title}
         </label>
@@ -244,12 +248,13 @@ function FieldRow(props: { settingKey: SettingKey; rows: RowState; dimmed: boole
           </button>
         )}
       </div>
-      <div className="min-w-0 self-center">
+      <div className={wide ? "min-w-0" : "min-w-0 self-center"}>
         <FieldInput
           id={key}
           node={field.node}
           value={rows.value(key)}
           onChange={(value) => rows.change(key, value)}
+          expand={error !== undefined}
         />
         {error && <p className="mt-2 font-medium text-warn-ink">{error}</p>}
       </div>

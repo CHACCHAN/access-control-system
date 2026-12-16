@@ -16,6 +16,7 @@ ACS2.0 は、研究室の入口に置くキオスクで、カメラの前に立�
 | 実行環境・パッケージ管理 | Bun(workspaces によるモノレポ)                                                                                 |
 | サーバー                 | Hono(HTTP と WebSocket)、Prisma 7(PostgreSQL)、zod                                                             |
 | キオスク画面             | React 19、React Router、Vite、Tailwind CSS v4、WebGL(カメラの青焼き表示と粒子)                                 |
+| キャラクタ               | Three.js、@pixiv/three-vrm(VRM モデル)、@pixiv/three-vrm-animation(VRMA のしぐさ)                              |
 | 推論                     | ブラウザの Web Worker で onnxruntime-web(WASM、SIMD、マルチスレッド)。CPU のみ                                 |
 | 顔のモデル               | SCRFD `det_10g`(検出)→ `2d106det`(106 点)→ ArcFace `w600k_r50`(512 次元の顔ベクトル)。InsightFace の buffalo_l |
 | 手のモデル               | MediaPipe の palm detection と handpose(OpenCV Zoo の ONNX 版)                                                 |
@@ -87,6 +88,7 @@ apps/
     src/modules/      モジュールごとのディレクトリ
   kiosk/              React の画面
     public/photos/    背景の写真(出典は CREDITS.md)
+    public/characters/ キャラクタの VRM モデル(中身と利用条件は README.md)
     src/app/          プロバイダーとルーティング
     src/pages/        待ち受け(KioskPage)と顔の登録(RegisterPage)
     src/features/     機能ごとの部品とフック
@@ -184,6 +186,7 @@ sequenceDiagram
 - 照合・本人確認・呼ばない時間 → [../face-auth/face-recognition.md](../face-auth/face-recognition.md)
 - 手の形 → [../gesture/gesture-control.md](../gesture/gesture-control.md)
 - 効果音と読み上げ → [../audio/sound-and-speech.md](../audio/sound-and-speech.md)
+- 待ち受けに重ねるキャラクタ(状態を選んだときのしぐさ、モデルごとの声) → [../character/character.md](../character/character.md)
 
 ## 設定
 

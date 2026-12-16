@@ -74,12 +74,13 @@ const contentSchema = z.object({ text: z.string() });
 export const NAME = "{name}";
 
 /**
- * LLM が返した JSON から、セリフ({name} を含む)を取り出して検査する。
- * 使えないときは problem に理由を入れる
+ * LLM が返した JSON から、セリフを取り出して検査する。使えないときは problem に理由を入れる。
+ * withName が true なら {name} を 1 回だけ、false なら 1 回も含まないものだけ使う
  */
 export function parseLine(
   raw: string,
   maxLength: number,
+  withName = true,
 ): { line: string; problem: null } | { line: null; problem: string } {
   let text: string;
   try {
@@ -89,18 +90,22 @@ export function parseLine(
   }
   // 改行はつなげる(読み上げには要らない)
   const line = text.replace(/\s*\n\s*/g, "").trim();
-  const problem = checkLine(line, maxLength);
+  const problem = checkLine(line, maxLength, withName);
   return problem === null ? { line, problem: null } : { line: null, problem };
 }
 
-/** セリフ({name} を含む)が使えるか。使えなければ理由 */
-export function checkLine(line: string, maxLength: number): string | null {
+/**
+ * セリフが使えるか。使えなければ理由。withName が true なら {name} を 1 回だけ含むこと、
+ * false(キャラクタを押したときのひとこと)なら含まないこと
+ */
+export function checkLine(line: string, maxLength: number, withName = true): string | null {
   if (line === "") return "空です";
   const names = line.split(NAME).length - 1;
-  if (names === 0) return "名前の置き場所({name})がありません";
-  if (names > 1) return "名前の置き場所({name})が 2 つ以上あります";
+  if (withName && names === 0) return "名前の置き場所({name})がありません";
+  if (withName && names > 1) return "名前の置き場所({name})が 2 つ以上あります";
+  if (!withName && names > 0) return "名前の置き場所({name})があります(名前は使えません)";
   const rest = line.replace(NAME, "");
-  if (/[{}｛｝]/.test(rest)) return "{name} のほかに { } があります";
+  if (/[{}｛｝]/.test(rest)) return withName ? "{name} のほかに { } があります" : "{ } があります";
   const length = [...rest].length;
   if (length > maxLength) return `長すぎます(${length} 文字。上限は ${maxLength} 文字)`;
   if (/https?:\/\/|www\./i.test(rest)) return "URL が入っています";

@@ -82,7 +82,14 @@ export async function createSettingsService(deps: {
         }
         const parsed = getFieldSchema(key).safeParse(raw);
         if (!parsed.success) {
-          errors[key] = parsed.error.issues.map((issue) => issue.message).join(" / ");
+          // 一覧(配列)の項目なら、何件目かを添える
+          errors[key] = parsed.error.issues
+            .map((issue) =>
+              typeof issue.path[0] === "number"
+                ? `${issue.path[0] + 1} 件目: ${issue.message}`
+                : issue.message,
+            )
+            .join(" / ");
           continue;
         }
         const before = overrides[key] ?? null;

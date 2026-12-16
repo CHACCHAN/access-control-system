@@ -1,7 +1,18 @@
-import type { FieldNode } from "../schemaForm";
+import type { CSSProperties } from "react";
+import { type FieldNode, isMatrix, isShown } from "../schemaForm";
 import { CameraResolutionInput } from "./CameraResolutionInput";
+import {
+  CharacterModelSelect,
+  CharacterModelSetInput,
+  CharacterModelsInput,
+  CharacterRulesInput,
+} from "./CharacterModelInput";
+import { EnumMatrix } from "./EnumMatrix";
+import { EnumSetInput } from "./EnumSetInput";
+import { ListInput } from "./ListInput";
 import { SecretInput } from "./SecretInput";
 import { SpeakerSelect } from "./SpeakerSelect";
+import { WeekdaysInput } from "./WeekdaysInput";
 
 interface Props {
   node: FieldNode;
@@ -9,12 +20,18 @@ interface Props {
   onChange: (value: unknown) => void;
   /** 入力部品の id(ラベルとの対応用) */
   id: string;
+  /** 一覧の件をすべて開いておく(保存したときにまちがいがあった項目) */
+  expand?: boolean;
 }
+
+/** まとまりの中の項目名の列の幅(em)。いちばん長い名前に合わせ、長すぎるものは折り返す */
+const labelColumn = (titles: string[]) =>
+  `${Math.min(10, Math.max(6, ...titles.map((t) => t.length + 1)))}em`;
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** スキーマから決めた種類に応じて入力部品を出し分ける(白地の設定画面用) */
-export function FieldInput({ node, value, onChange, id }: Props) {
+export function FieldInput({ node, value, onChange, id, expand }: Props) {
   switch (node.kind) {
     case "boolean": {
       const on = value === true;
@@ -73,6 +90,8 @@ export function FieldInput({ node, value, onChange, id }: Props) {
 
     case "string": {
       if (node.secret) return <SecretInput id={id} value={value} onChange={onChange} />;
+      if (node.ui === "characterModel")
+        return <CharacterModelSelect id={id} value={value} onChange={onChange} />;
       const text = String(value ?? "");
       if (node.ui === "textarea") {
         return (
@@ -147,28 +166,67 @@ export function FieldInput({ node, value, onChange, id }: Props) {
     case "object": {
       if (node.ui === "cameraResolution")
         return <CameraResolutionInput id={id} node={node} value={value} onChange={onChange} />;
+      if (isMatrix(node))
+        return <EnumMatrix id={id} node={node} value={value} onChange={onChange} />;
       const obj = (value ?? {}) as Record<string, unknown>;
+      const children = node.children.filter((child) => isShown(child.node, obj));
+      const column = labelColumn(children.map((child) => child.node.title));
       return (
         <div className="grid gap-3">
-          {node.children.map((child) => (
+          {children.map((child) => (
             <div
               key={child.name}
-              className="grid gap-1 sm:grid-cols-[7rem_minmax(0,42rem)] sm:items-center"
+              className="grid gap-1 sm:grid-cols-[var(--label)_minmax(0,42rem)] sm:items-center sm:gap-x-4"
+              style={{ "--label": column } as CSSProperties}
             >
               <label htmlFor={`${id}.${child.name}`} className="text-field/75">
                 {child.node.title}
               </label>
-              <FieldInput
-                id={`${id}.${child.name}`}
-                node={child.node}
-                value={obj[child.name]}
-                onChange={(next) => onChange({ ...obj, [child.name]: next })}
-              />
+              <div>
+                <FieldInput
+                  id={`${id}.${child.name}`}
+                  node={child.node}
+                  value={obj[child.name]}
+                  onChange={(next) => onChange({ ...obj, [child.name]: next })}
+                />
+                {child.node.description && (
+                  <p className="mt-1 text-base text-field/65">{child.node.description}</p>
+                )}
+              </div>
             </div>
           ))}
         </div>
       );
     }
+
+    case "array":
+      if (node.ui === "characterModels")
+        return (
+          <CharacterModelsInput
+            id={id}
+            node={node}
+            value={value}
+            onChange={onChange}
+            expand={expand}
+          />
+        );
+      if (node.ui === "characterRules")
+        return (
+          <CharacterRulesInput
+            id={id}
+            node={node}
+            value={value}
+            onChange={onChange}
+            expand={expand}
+          />
+        );
+      if (node.ui === "characterModelSet")
+        return <CharacterModelSetInput id={id} value={value} onChange={onChange} />;
+      if (node.ui === "weekdays")
+        return <WeekdaysInput id={id} value={value} onChange={onChange} />;
+      if (node.item.kind === "enum")
+        return <EnumSetInput id={id} item={node.item} value={value} onChange={onChange} />;
+      return <ListInput id={id} node={node} value={value} onChange={onChange} expand={expand} />;
 
     case "unsupported":
       return <code className="text-field/70">{JSON.stringify(value)}</code>;

@@ -8,6 +8,7 @@ import { z } from "zod";
 z.config(z.locales.ja());
 
 export * from "./attendance";
+export * from "./character";
 export * from "./events";
 export * from "./host";
 export * from "./json-template";

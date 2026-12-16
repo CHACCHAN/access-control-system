@@ -13,7 +13,8 @@ type Text = Settings["kioskText"];
 
 function GroupHeader({ label, count, unit }: { label: string; count: number; unit: string }) {
   return (
-    <header className="flex items-end justify-between pb-2">
+    // 下の端(見出しの線)は、キャラクタがよじ登って腰かける所(寄り道)
+    <header data-character-ledge className="flex items-end justify-between pb-2">
       <h2 className="display text-3xl font-light">{label}</h2>
       <p className="flex items-baseline gap-1.5">
         <span className="font-figure text-5xl leading-none font-light">{count}</span>

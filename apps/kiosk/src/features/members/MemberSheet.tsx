@@ -201,8 +201,8 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
       onPointerDownCapture={() => setTouches((n) => n + 1)}
       onKeyDownCapture={() => setTouches((n) => n + 1)}
     >
-      {/* 上: 名前と今の状態 */}
-      <header className="flex items-start gap-12">
+      {/* 上: 名前と今の状態。キャラクタの定位置は、この右半分から下の状態のボタンの上まで */}
+      <header data-character-home="right" className="flex items-start gap-12">
         <div className="min-w-0 flex-1">
           {merging ? (
             <p className="text-xl text-haze">{fill(text.mergeLead, values)}</p>
@@ -265,6 +265,7 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
         <div
           role="listbox"
           aria-label={fill(text.mergeLead, values)}
+          data-character-home-floor
           className="mt-10 grid min-h-0 flex-1 auto-rows-min grid-cols-4 gap-3 overflow-y-auto pr-2"
         >
           {targets.map((target) => {
@@ -293,7 +294,7 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
           })}
         </div>
       ) : (
-        <div className="mt-auto grid grid-cols-3 gap-4">
+        <div data-character-home-floor className="mt-auto grid grid-cols-3 gap-4">
           {ATTENDANCE_STATUSES.map((status, index) => {
             const isCurrent = status === member.status;
             return (

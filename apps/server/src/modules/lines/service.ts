@@ -1,6 +1,7 @@
 import {
   ATTENDANCE_STATUSES,
   type AttendanceStatus,
+  characterVoice,
   fill,
   type LineSource,
   type LinesActivity,
@@ -9,7 +10,9 @@ import {
   type LineTryResponse,
   type LlmState,
   type MemberView,
+  modelVoice,
   TTS_TEXT_MAX_LENGTH,
+  type TtsVoice,
 } from "@acs/contracts";
 import type { EventBus } from "../../lib/event-bus";
 import { createRunner } from "../../lib/runner";
@@ -23,7 +26,8 @@ import type { TopicsService } from "./topics";
 import { LineProblemError, LinesError } from "./types";
 
 /**
- * セリフの作り置き。人がいない間に、全員分 × 状態ごとのセリフを LLM で作り、VOICEVOX で音声にして置いておく。
+ * セリフの作り置き。人がいない間に、全員分 × 状態ごとのセリフと、キャラクタを押したときのひとこと
+ * (lines.clickCount 個。名前は入れない)を LLM で作り、VOICEVOX で音声にして置いておく。
  * 読み上げたセリフは「使った」にして作り直す。作り直せるまでは前のものを使う。docs/audio/lines.md
  *
  * 作る順番:
@@ -31,6 +35,7 @@ import { LineProblemError, LinesError } from "./types";
  * 2. 使ったもの・作ったあとで設定(モデル・指示・場面・長さ)が変わったもの
  * 3. 声の設定や名前が変わって、音声だけ作り直すもの(LLM は使わない)
  * 4. もうすぐ古くなるもの
+ * 同じ順番の中では、状態ごとのセリフを押したときのひとことより先に作る
  */
 
 export interface LinesService {
@@ -43,6 +48,13 @@ export interface LinesService {
     memberId: string,
     status: AttendanceStatus,
   ): Promise<{ wav: Uint8Array<ArrayBuffer>; source: LineSource } | null>;
+  /**
+   * キャラクタを押したときのひとことの音声。model(いま出ているモデルの ID)の声で読む。
+   * 作り置きがあればそこから選び、なければ「押したときの文」から選ぶ。読むものがなければ null
+   */
+  click(
+    model: string | undefined,
+  ): Promise<{ wav: Uint8Array<ArrayBuffer>; source: LineSource } | null>;
   /** キオスクに人がいる(顔が映った・画面に触れた)。作りかけを止め、しばらく作らない */
   activity(): void;
   /** 今の設定で 1 つ作ってみる(置いておかない) */
@@ -52,9 +64,11 @@ export interface LinesService {
   stop(): Promise<void>;
 }
 
+/** 作るもの: その人・その状態のセリフか、キャラクタを押したときのひとこと */
+type Target = { type: "member"; member: MemberView; status: AttendanceStatus } | { type: "click" };
+
 interface Job {
-  member: MemberView;
-  status: AttendanceStatus;
+  target: Target;
   slot: string;
   /** generate は LLM で作る。audio は音声だけ作り直す */
   kind: "generate" | "audio";
@@ -67,6 +81,14 @@ const REFRESH_RATIO = 0.8;
 
 const slotOf = (memberId: string, status: AttendanceStatus) => `${memberId}:${status}`;
 const memberOf = (slot: string) => slot.slice(0, slot.lastIndexOf(":"));
+/** 押したときのひとことの置き場所(click:0、click:1…)。メンバーの ID は UUID なので重ならない */
+const CLICK_PREFIX = "click:";
+const clickSlot = (n: number) => `${CLICK_PREFIX}${n}`;
+const clickIndexOf = (slot: string) =>
+  slot.startsWith(CLICK_PREFIX) ? Number(slot.slice(CLICK_PREFIX.length)) : null;
+const CLICK: Target = { type: "click" };
+/** 同じ順番なら、状態ごとのセリフを先に作る */
+const CLICK_RANK_OFFSET = 0.5;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const isTimeout = (error: unknown) =>
   error instanceof DOMException && error.name === "TimeoutError";
@@ -103,6 +125,8 @@ export function createLinesService(deps: {
   let streak = 0;
   /** 作っている途中の LLM の呼び出し(人が来たら止める) */
   let job: AbortController | null = null;
+  /** 最後に読んだ、押したときのひとこと(続けて同じものを読まないように) */
+  let lastClick: string | null = null;
   let trying = false;
   let running = false;
   let topicsOn = false;
@@ -113,21 +137,41 @@ export function createLinesService(deps: {
   const retryMs = () => conf().lines.retrySeconds * 1000;
 
   /** 作ったときの設定の指紋。変わったら作り直す */
-  function promptKey(status: AttendanceStatus) {
+  function promptKey(target: Target) {
     const lines = conf().lines;
-    const source = [
-      lines.model,
-      lines.systemPrompt,
-      lines.userPrompt,
-      lines.situations[status],
-      lines.maxLength,
-    ];
+    const source =
+      target.type === "click"
+        ? [lines.model, lines.clickSystemPrompt, lines.clickUserPrompt, lines.clickMaxLength]
+        : [
+            lines.model,
+            lines.systemPrompt,
+            lines.userPrompt,
+            lines.situations[target.status],
+            lines.maxLength,
+          ];
     return Bun.hash(JSON.stringify(source)).toString(36);
   }
 
-  /** 声の設定の指紋。変わったら音声を作り直す */
-  function voiceKey() {
-    const t = conf().tts;
+  /**
+   * 押したときのひとことを置いておく場所。作る設定(lines.clickEnabled)か、キャラクタの
+   * 「押すと反応する」がオフなら作らない
+   */
+  function clickSlots() {
+    const { lines, character } = conf();
+    if (!lines.clickEnabled || !character.enabled || !character.click) return [];
+    return Array.from({ length: lines.clickCount }, (_, n) => clickSlot(n));
+  }
+
+  /**
+   * その状態のセリフを読む声。キャラクタの切り替えのルールで、その状態を選んだときに出るモデルの声
+   * (モデルの声を使わないなら undefined で、「読み上げ」の設定の声)
+   */
+  const voiceFor = (status: AttendanceStatus, at = now()) =>
+    characterVoice(conf().character, status, at);
+
+  /** 声の指紋。変わったら音声を作り直す */
+  function voiceKey(voice: TtsVoice | undefined) {
+    const t = { ...conf().tts, ...voice };
     return JSON.stringify([
       t.speaker,
       t.speedScale,
@@ -144,8 +188,21 @@ export function createLinesService(deps: {
     return age < conf().lines.maxAgeMinutes * 60_000 && localDay(created) === localDay(at);
   }
 
-  const audioCurrent = (line: StoredLine, name: string) =>
-    line.audio !== null && line.audio.voice === voiceKey() && line.audio.name === name;
+  /**
+   * 作り置きの音声を読む声。押したときのひとことは、歩き回っているときに出るモデルの声で作っておく
+   * (押したときに別のモデルが出ていれば、その声で読み直す)
+   */
+  const voiceOf = (target: Target, at = now()) =>
+    target.type === "click"
+      ? characterVoice(conf().character, "idle", at)
+      : voiceFor(target.status, at);
+  /** 音声に入れた名前(押したときのひとことには入れない) */
+  const nameOf = (target: Target) => (target.type === "click" ? "" : target.member.name);
+
+  const audioCurrent = (line: StoredLine, target: Target) =>
+    line.audio !== null &&
+    line.audio.voice === voiceKey(voiceOf(target)) &&
+    line.audio.name === nameOf(target);
 
   function fail(message: string) {
     lastError = { message, at: now().toISOString() };
@@ -160,7 +217,20 @@ export function createLinesService(deps: {
         const line = index?.get(slotOf(member.id, state));
         if (!line || !usable(line, at)) continue;
         ready++;
-        if (!line.used && line.prompt === promptKey(state)) fresh++;
+        if (!line.used && line.prompt === promptKey({ type: "member", member, status: state })) {
+          fresh++;
+        }
+      }
+    }
+    const click = { total: 0, ready: 0, fresh: 0 };
+    if (conf().lines.enabled) {
+      const slots = clickSlots();
+      click.total = slots.length;
+      for (const slot of slots) {
+        const line = index?.get(slot);
+        if (!line || !usable(line, at)) continue;
+        click.ready++;
+        if (!line.used && line.prompt === promptKey(CLICK)) click.fresh++;
       }
     }
     return {
@@ -173,6 +243,7 @@ export function createLinesService(deps: {
       total: members.length * ATTENDANCE_STATUSES.length,
       ready,
       fresh,
+      click,
       lastGeneratedAt,
       lastError,
     };
@@ -232,12 +303,17 @@ export function createLinesService(deps: {
     return Math.max(0, lastActiveAt + lines.idleAfterSeconds * 1000 - now().getTime());
   }
 
-  /** いなくなった人のセリフを消す */
+  /** いなくなった人のセリフと、作っておく数を減らしたぶんの押したときのひとことを消す */
   async function cleanup() {
     if (!index) return;
     const ids = new Set(members.map((member) => member.id));
-    const gone = [...index.keys()].filter((slot) => !ids.has(memberOf(slot)));
-    for (const slot of failures.keys()) if (!ids.has(memberOf(slot))) failures.delete(slot);
+    const count = conf().lines.clickCount;
+    const isGone = (slot: string) => {
+      const n = clickIndexOf(slot);
+      return n === null ? !ids.has(memberOf(slot)) : !(n < count);
+    };
+    const gone = [...index.keys()].filter(isGone);
+    for (const slot of failures.keys()) if (isGone(slot)) failures.delete(slot);
     if (gone.length === 0) return;
     await store.remove(gone);
     for (const slot of gone) index.delete(slot);
@@ -249,63 +325,76 @@ export function createLinesService(deps: {
     const refreshMs = conf().lines.maxAgeMinutes * 60_000 * REFRESH_RATIO;
     // 次の日になったら全部作り直す
     let wake = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime();
+    // キャラクタの切り替えのルールで声が変わるかもしれないので、分が変わるたびに音声を確かめる
+    const { character } = conf();
+    if (character.enabled && character.rules.length > 0) {
+      wake = Math.min(wake, Math.floor(time / 60_000 + 1) * 60_000);
+    }
+    const targets: { slot: string; target: Target }[] = [
+      ...members.flatMap((member) =>
+        ATTENDANCE_STATUSES.map((state) => ({
+          slot: slotOf(member.id, state),
+          target: { type: "member", member, status: state } as const,
+        })),
+      ),
+      ...clickSlots().map((slot) => ({ slot, target: CLICK })),
+    ];
     let best: { job: Job; rank: number; created: string } | null = null;
-    for (const member of members) {
-      for (const state of ATTENDANCE_STATUSES) {
-        const slot = slotOf(member.id, state);
-        const retryAt = failures.get(slot) ?? 0;
-        if (retryAt > time) {
-          wake = Math.min(wake, retryAt);
-          continue;
-        }
-        const line = index?.get(slot);
-        const created = new Date(line?.createdAt ?? 0).getTime();
-        let rank: number;
-        let kind: Job["kind"] = "generate";
-        if (!line || !usable(line, at)) rank = 0;
-        else if (line.used || line.prompt !== promptKey(state)) rank = 1;
-        else if (!audioCurrent(line, member.name)) {
-          rank = 2;
-          kind = "audio";
-        } else if (time - created >= refreshMs) rank = 3;
-        else {
-          wake = Math.min(wake, created + refreshMs);
-          continue;
-        }
-        const candidate = {
-          job: { member, status: state, slot, kind },
-          rank,
-          created: line?.createdAt ?? "",
-        };
-        // 同じ順位なら古いものから
-        if (!best || rank < best.rank || (rank === best.rank && candidate.created < best.created)) {
-          best = candidate;
-        }
+    for (const { slot, target } of targets) {
+      const retryAt = failures.get(slot) ?? 0;
+      if (retryAt > time) {
+        wake = Math.min(wake, retryAt);
+        continue;
+      }
+      const line = index?.get(slot);
+      const created = new Date(line?.createdAt ?? 0).getTime();
+      let rank: number;
+      let kind: Job["kind"] = "generate";
+      if (!line || !usable(line, at)) rank = 0;
+      else if (line.used || line.prompt !== promptKey(target)) rank = 1;
+      else if (!audioCurrent(line, target)) {
+        rank = 2;
+        kind = "audio";
+      } else if (time - created >= refreshMs) rank = 3;
+      else {
+        wake = Math.min(wake, created + refreshMs);
+        continue;
+      }
+      if (target.type === "click") rank += CLICK_RANK_OFFSET;
+      const candidate = { job: { target, slot, kind }, rank, created: line?.createdAt ?? "" };
+      // 同じ順位なら古いものから
+      if (!best || rank < best.rank || (rank === best.rank && candidate.created < best.created)) {
+        best = candidate;
       }
     }
     return best ? { job: best.job } : { delay: Math.max(1000, wake - time) };
   }
 
   /** LLM で 1 つ作る(検査まで) */
-  async function generate(status: AttendanceStatus, signal: AbortSignal) {
+  async function generate(
+    target: { type: "click" } | { type: "member"; status: AttendanceStatus },
+    signal: AbortSignal,
+  ) {
     const lines = conf().lines;
+    const click = target.type === "click";
+    const maxLength = click ? lines.clickMaxLength : lines.maxLength;
     const topic = topics.pick(lines);
     const at = now();
-    const user = buildUserPrompt(lines.userPrompt, {
-      situation: lines.situations[status],
+    const user = buildUserPrompt(click ? lines.clickUserPrompt : lines.userPrompt, {
+      situation: click ? "" : lines.situations[target.status],
       date: formatDate(at),
       time: formatTime(at),
       weather: topic.weather,
       news: topic.news?.title ?? null,
-      maxLength: lines.maxLength,
+      maxLength,
     });
     const started = performance.now();
     const raw = await llm.chat({
       model: lines.model,
-      system: lines.systemPrompt,
+      system: click ? lines.clickSystemPrompt : lines.systemPrompt,
       user,
-      // 返す text には {name} がそのまま入る
-      maxLength: lines.maxLength + NAME.length,
+      // 状態ごとのセリフの text には {name} がそのまま入る
+      maxLength: click ? maxLength : maxLength + NAME.length,
       temperature: lines.temperature,
       topP: lines.topP,
       maxTokens: lines.maxTokens,
@@ -318,7 +407,7 @@ export function createLinesService(deps: {
     }
     return {
       raw,
-      parsed: parseLine(raw, lines.maxLength),
+      parsed: parseLine(raw, maxLength, !click),
       elapsedMs: Math.round(performance.now() - started),
       weather: topic.weather,
       news: topic.news?.title ?? null,
@@ -326,34 +415,31 @@ export function createLinesService(deps: {
   }
 
   async function run(job: Job, signal: AbortSignal) {
-    const { member, status, slot } = job;
+    const { target, slot } = job;
     if (!index) return;
+    const name = nameOf(target);
     if (job.kind === "audio") {
       const line = index.get(slot);
       if (!line) return;
-      const voice = voiceKey();
-      const wav = await tts.synthesize(fill(line.text, { name: member.name }), undefined, {
-        cache: false,
-      });
-      const updated: StoredLine = { ...line, audio: { voice, name: member.name } };
+      const voice = voiceOf(target);
+      const wav = await tts.synthesize(fill(line.text, { name }), voice, { cache: false });
+      const updated: StoredLine = { ...line, audio: { voice: voiceKey(voice), name } };
       await store.save(slot, updated, wav);
       index.set(slot, updated);
       return;
     }
     // 作っている間に設定が変わったら、作ったものを作り直す側に回す
-    const prompt = promptKey(status);
-    const { parsed } = await generate(status, signal);
+    const prompt = promptKey(target);
+    const { parsed } = await generate(target, signal);
     if (parsed.line === null) throw new LineProblemError(`使えないセリフでした: ${parsed.problem}`);
-    const voice = voiceKey();
-    const wav = await tts.synthesize(fill(parsed.line, { name: member.name }), undefined, {
-      cache: false,
-    });
+    const voice = voiceOf(target);
+    const wav = await tts.synthesize(fill(parsed.line, { name }), voice, { cache: false });
     const entry: StoredLine = {
       text: parsed.line,
       createdAt: now().toISOString(),
       used: false,
       prompt,
-      audio: { voice, name: member.name },
+      audio: { voice: voiceKey(voice), name },
     };
     await store.save(slot, entry, wav);
     index.set(slot, entry);
@@ -451,7 +537,8 @@ export function createLinesService(deps: {
   }
 
   deps.bus.on("settings.changed", ({ keys }) => {
-    if (keys.some((key) => key.startsWith("lines.") || key.startsWith("tts."))) {
+    const voices = (key: string) => key.startsWith("tts.") || key.startsWith("character.");
+    if (keys.some((key) => key.startsWith("lines.") || voices(key))) {
       if (!enabled()) job?.abort();
       // 設定を直したら、失敗したものもすぐ作り直す
       failures.clear();
@@ -490,6 +577,7 @@ export function createLinesService(deps: {
 
       const slot = slotOf(member.id, state);
       const line = current.lines.enabled ? index?.get(slot) : undefined;
+      const voice = voiceFor(state);
       if (index && line && usable(line, now())) {
         if (!line.used) {
           const used = { ...line, used: true };
@@ -500,14 +588,16 @@ export function createLinesService(deps: {
           void runner.trigger();
         }
         let wav: Uint8Array<ArrayBuffer> | null = null;
-        if (audioCurrent(line, member.name)) wav = await store.audio(slot).catch(() => null);
-        wav ??= await tts.synthesize(fill(line.text, { name: member.name }), undefined, {
+        if (audioCurrent(line, { type: "member", member, status: state })) {
+          wav = await store.audio(slot).catch(() => null);
+        }
+        wav ??= await tts.synthesize(fill(line.text, { name: member.name }), voice, {
           cache: false,
         });
         return { wav, source: "generated" };
       }
       return {
-        wav: await tts.synthesize(template.slice(0, TTS_TEXT_MAX_LENGTH)),
+        wav: await tts.synthesize(template.slice(0, TTS_TEXT_MAX_LENGTH), voice),
         source: "template",
       };
     },
@@ -517,7 +607,64 @@ export function createLinesService(deps: {
       if (conf().lines.idleOnly) job?.abort();
     },
 
-    async try({ status: state, name }) {
+    async click(modelId) {
+      const current = conf();
+      if (!current.tts.enabled) return null;
+      const { character } = current;
+      // いま出ているモデルの声。一覧にないモデルなら、歩き回っているときに出るモデルの声
+      const shown = character.models.find((m) => m.id === modelId);
+      const voice = !character.enabled
+        ? undefined
+        : shown
+          ? modelVoice(shown)
+          : characterVoice(character, "idle", now());
+
+      if (index && current.lines.enabled) {
+        const at = now();
+        const ready = clickSlots().flatMap((slot) => {
+          const line = index?.get(slot);
+          return line && usable(line, at) ? [{ slot, line }] : [];
+        });
+        // まだ読んでいないものから選ぶ。続けて同じものは読まない(ほかにあれば)
+        const unread = ready.filter((c) => !c.line.used);
+        const pool = (unread.length > 0 ? unread : ready).filter(
+          (c, _, all) => all.length === 1 || c.slot !== lastClick,
+        );
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        if (pick) {
+          lastClick = pick.slot;
+          if (!pick.line.used) {
+            const used = { ...pick.line, used: true };
+            index.set(pick.slot, used);
+            store
+              .save(pick.slot, used)
+              .catch((error) => fail(`作り置きを書けません: ${messageOf(error)}`));
+            void runner.trigger();
+          }
+          let wav: Uint8Array<ArrayBuffer> | null = null;
+          if (pick.line.audio?.voice === voiceKey(voice)) {
+            wav = await store.audio(pick.slot).catch(() => null);
+          }
+          wav ??= await tts.synthesize(pick.line.text, voice);
+          return { wav, source: "generated" };
+        }
+      }
+
+      const phrases = character.clickPhrases
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const choices = phrases.filter((p) => phrases.length === 1 || p !== lastClick);
+      const phrase = choices[Math.floor(Math.random() * choices.length)];
+      if (!phrase) return null;
+      lastClick = phrase;
+      return {
+        wav: await tts.synthesize(phrase.slice(0, TTS_TEXT_MAX_LENGTH), voice),
+        source: "template",
+      };
+    },
+
+    async try(request) {
       if (!enabled()) {
         throw new LinesError("「セリフを作る」と読み上げをオンにすると試せます", 409);
       }
@@ -538,9 +685,14 @@ export function createLinesService(deps: {
           );
         }
         const signal = AbortSignal.timeout(conf().lines.timeoutSeconds * 1000);
-        const result = await generate(state, signal);
+        const click = request.kind === "click";
+        const result = await generate(
+          click ? CLICK : { type: "member", status: request.status },
+          signal,
+        );
+        const { line } = result.parsed;
         return {
-          text: result.parsed.line === null ? null : fill(result.parsed.line, { name }),
+          text: line === null ? null : click ? line : fill(line, { name: request.name }),
           raw: result.raw,
           problem: result.parsed.problem,
           elapsedMs: result.elapsedMs,

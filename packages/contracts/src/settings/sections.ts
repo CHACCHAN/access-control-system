@@ -51,6 +51,209 @@ const DEFAULT_PHOTOS = [
   "/photos/hamilton.webp",
 ];
 
+/** キャラクタのモデル 1 つ分。ルールなどからは id で指す */
+
+/** 「このモデルの声を使う」がオンのときだけ出す項目 */
+const OWN_VOICE = { ownVoice: { equals: true } };
+
+const characterModel = z.object({
+  id: z
+    .string()
+    .regex(/^[a-z0-9-]{1,32}$/, "英小文字・数字・ハイフンの 32 文字以内で入力してください")
+    .default("model")
+    .meta({
+      title: "ID",
+      description: "ほかの設定からこのモデルを指す名前。英小文字・数字・ハイフン",
+    }),
+  name: z.string().trim().min(1, "空にできません").max(20).default("モデル").meta({
+    title: "表示名",
+  }),
+  url: z
+    .string()
+    .trim()
+    .min(1, "空にできません")
+    .max(500)
+    .default("/characters/standard.vrm")
+    .meta({
+      title: "ファイル",
+      description: "VRM ファイルの URL。同梱のモデルは /characters/ にある",
+    }),
+  height: z.number().min(0.05).max(0.95).default(0.4).meta({
+    title: "画面での身長",
+    description: "画面の高さに対する割合",
+    ui: "slider",
+    step: 0.01,
+  }),
+  walkSpeed: z.number().min(0.05).max(2).default(0.35).meta({
+    title: "歩く速さ",
+    description: "1 秒に進む距離。身長に対する割合",
+    ui: "slider",
+    step: 0.05,
+  }),
+  armAngle: z.number().min(0).max(90).default(72).meta({
+    title: "腕を下ろす角度",
+    description: "両腕を水平に広げた形から、どれだけ下ろすか。腕が体にめり込むときは小さくする",
+    unit: "度",
+    ui: "slider",
+    step: 1,
+  }),
+  ownVoice: z.boolean().default(false).meta({
+    title: "このモデルの声を使う",
+    description:
+      "オンにすると、このモデルが出ているときの読み上げとセリフを、下の声で読む。オフなら「読み上げ」の設定の声",
+  }),
+  speaker: z.number().int().min(0).default(3).meta({
+    title: "声",
+    description: "VOICEVOX の話者とスタイル",
+    ui: "ttsSpeaker",
+    showWhen: OWN_VOICE,
+  }),
+  speedScale: z.number().min(0.5).max(2).default(1).meta({
+    title: "話す速さ",
+    ui: "slider",
+    step: 0.05,
+    showWhen: OWN_VOICE,
+  }),
+  pitchScale: z.number().min(-0.15).max(0.15).default(0).meta({
+    title: "声の高さ",
+    ui: "slider",
+    step: 0.01,
+    showWhen: OWN_VOICE,
+  }),
+  intonationScale: z.number().min(0).max(2).default(1).meta({
+    title: "抑揚",
+    ui: "slider",
+    step: 0.05,
+    showWhen: OWN_VOICE,
+  }),
+});
+
+/** キャラクタのモデルを切り替える場面。apps/kiosk と apps/server の両方で使う(character.ts) */
+export const CHARACTER_SCENES = ["any", "idle", "confirm", "present", "away", "left"] as const;
+
+/** 時刻(HH:MM)。24:00 は使わず、開始と終了が同じなら一日中とする */
+const clockTime = (title: string, fallback: string, description?: string) =>
+  z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "HH:MM の形式で入力してください")
+    .default(fallback)
+    .meta({ title, description, ui: "time" });
+
+/** モデルを切り替えるルールの 1 行。上から順に調べ、最初に当てはまったルールのモデルを出す */
+const characterRule = z.object({
+  scene: z
+    .enum(CHARACTER_SCENES)
+    .default("any")
+    .meta({
+      title: "場面",
+      enumLabels: {
+        any: "いつでも",
+        idle: "歩き回っているとき",
+        confirm: "本人確認の画面",
+        present: "在室を選んだとき",
+        away: "外出を選んだとき",
+        left: "帰宅を選んだとき",
+      },
+    }),
+  days: z.array(z.number().int().min(0).max(6)).max(7).default([0, 1, 2, 3, 4, 5, 6]).meta({
+    title: "曜日",
+    description: "選んだ曜日だけ当てはまる。夜中の 0 時をまたぐ時間帯でも、その時刻の曜日で見る",
+    ui: "weekdays",
+  }),
+  from: clockTime("始まり", "00:00"),
+  to: clockTime(
+    "終わり",
+    "00:00",
+    "始まりと同じなら一日中。始まりより早ければ、夜中の 0 時をまたぐ(終わりの時刻は含まない)",
+  ),
+  models: z
+    .array(z.string())
+    .min(1, "モデルを 1 つ以上選んでください")
+    .max(12)
+    .default(["standard"])
+    .meta({
+      title: "出すモデル",
+      description: "複数選ぶと、下の決め方で交代する。一覧から消したモデルは飛ばす",
+      ui: "characterModelSet",
+    }),
+  rotation: z
+    .enum(["minutes", "daily"])
+    .default("minutes")
+    .meta({
+      title: "複数のときの交代",
+      enumLabels: { minutes: "決まった分ごと", daily: "日替わり" },
+      showWhen: { models: { minItems: 2 } },
+    }),
+  rotationMinutes: z
+    .number()
+    .int()
+    .min(1)
+    .max(1440)
+    .default(30)
+    .meta({
+      title: "交代する間隔",
+      description: "時計の 0 時 0 分から数えて区切るので、30 なら毎時 0 分と 30 分に交代する",
+      unit: "分",
+      showWhen: { models: { minItems: 2 }, rotation: { equals: "minutes" } },
+    }),
+});
+
+/** キャラクタのしぐさ。apps/kiosk/src/features/character/gestures.ts がコードで動かす */
+const GESTURES_TO_PLAY = ["wave", "cheer", "bow", "nod", "jump", "spin", "surprise"] as const;
+export const CHARACTER_GESTURES = [...GESTURES_TO_PLAY, "none"] as const;
+const GESTURE_LABELS = {
+  wave: "手を振る",
+  cheer: "両手を上げて喜ぶ",
+  bow: "お辞儀をする",
+  nod: "うなずく",
+  jump: "跳ねる",
+  spin: "くるっと回る",
+  surprise: "驚いてのけぞる",
+  none: "なにもしない",
+};
+const characterGesture = (
+  title: string,
+  fallback: (typeof CHARACTER_GESTURES)[number],
+  description?: string,
+) =>
+  z
+    .enum(CHARACTER_GESTURES)
+    .default(fallback)
+    .meta({ title, description, enumLabels: GESTURE_LABELS });
+
+/** しぐさの VRMA ファイルの場所。空ならコードで作った動き */
+const gestureFile = (title: string) => z.string().trim().max(500).default("").meta({ title });
+
+/** キャラクタのモデルの初期値。apps/kiosk/public/characters に同梱したもの(README.md) */
+const DEFAULT_CHARACTER_MODELS = (
+  [
+    {
+      id: "standard",
+      name: "標準",
+      url: "/characters/standard.vrm",
+      height: 0.4,
+      walkSpeed: 0.35,
+      armAngle: 72,
+    },
+    {
+      id: "chibi",
+      name: "ちび",
+      url: "/characters/chibi.vrm",
+      height: 0.28,
+      walkSpeed: 0.45,
+      armAngle: 60,
+    },
+    {
+      id: "heroic",
+      name: "マッチョ",
+      url: "/characters/heroic.vrm",
+      height: 0.42,
+      walkSpeed: 0.3,
+      armAngle: 68,
+    },
+  ] satisfies z.input<typeof characterModel>[]
+).map((model) => characterModel.parse(model));
+
 /** 画面に出す文言。長すぎる文は画面が崩れるので上限を付ける */
 const text = (title: string, description: string, fallback: string, ui?: "textarea") =>
   z
@@ -953,6 +1156,449 @@ export const settingsSections = {
     },
   ),
 
+  character: defineSection(
+    {
+      title: "キャラクタ",
+      description:
+        "画面の下を歩き回る 3D のキャラクタ(VRM)。画面全体に透明な層を重ねて描き、ボタンなどの操作はそのまま下に通す",
+    },
+    {
+      enabled: z.boolean().default(true).meta({
+        title: "キャラクタを出す",
+        description: "切ると、キャラクタを描くのをやめ、モデルも読み込まない",
+      }),
+      models: z
+        .array(characterModel)
+        .min(1, "モデルを 1 つ以上入れてください")
+        .max(12)
+        .superRefine((models, ctx) => {
+          const seen = new Set<string>();
+          for (const [i, model] of models.entries()) {
+            if (seen.has(model.id)) {
+              ctx.addIssue({
+                code: "custom",
+                path: [i, "id"],
+                message: `ID「${model.id}」がほかのモデルと重なっています`,
+              });
+            }
+            seen.add(model.id);
+          }
+        })
+        .default(DEFAULT_CHARACTER_MODELS)
+        .meta({
+          title: "モデル",
+          description:
+            "使う VRM モデルの一覧。同梱のモデルは /characters/ に置いてある。モデルごとに、画面での大きさと歩く速さを決める",
+          ui: "characterModels",
+        }),
+      model: z.string().default("standard").meta({
+        title: "いつものモデル",
+        description:
+          "切り替えのルールのどれにも当てはまらないときに出すモデル。一覧にない ID なら、一覧の最初のモデルを使う",
+        ui: "characterModel",
+      }),
+      rules: z.array(characterRule).max(30).default([]).meta({
+        title: "切り替えのルール",
+        description:
+          "場面・曜日・時間帯ごとに出すモデル。上から順に調べ、最初に当てはまったルールのモデルを出す。どれにも当てはまらなければ「いつものモデル」",
+        ui: "characterRules",
+      }),
+      swapEffect: z
+        .enum(["particles", "walk", "instant"])
+        .default("particles")
+        .meta({
+          title: "切り替えの見せ方",
+          description:
+            "粒になって消え、粒が集まって次のモデルになる・歩いて画面の外へ出て、次のモデルが歩いて入ってくる・その場で入れ替わる",
+          enumLabels: {
+            particles: "粒になって入れ替わる",
+            walk: "歩いて出入りする",
+            instant: "すぐ入れ替わる",
+          },
+        }),
+      swapSeconds: z.number().min(0.2).max(10).default(1.6).meta({
+        title: "切り替えにかける時間",
+        description:
+          "消えてから次が出るまで。「歩いて出入りする」では画面の外へ出るまでの時間で、遠いときは急いで歩く",
+        unit: "秒",
+        ui: "slider",
+        step: 0.1,
+      }),
+      swapParticles: z.number().int().min(0).max(5000).default(900).meta({
+        title: "粒の数",
+        description: "「粒になって入れ替わる」で使う粒の数。重いときは減らす",
+        ui: "slider",
+        step: 50,
+      }),
+      statusSceneSeconds: z.number().min(0).max(120).default(8).meta({
+        title: "状態を選んだあとのモデルを出しておく時間",
+        description:
+          "「在室を選んだとき」などのルールのモデルを、選んでからこの時間と、声が鳴っている間は出しておく。過ぎたらほかのルールに戻る",
+        unit: "秒",
+        ui: "slider",
+        step: 1,
+      }),
+      colorMode: z
+        .enum(["original", "cyanotype"])
+        .default("original")
+        .meta({
+          title: "色",
+          description:
+            "青焼きにすると、写真やカメラ映像と同じく紙の色と青に刷り直す(網点の大きさは「見た目」の設定を使う)",
+          enumLabels: { original: "モデルの色のまま", cyanotype: "青焼き" },
+        }),
+      floor: z.number().min(0).max(0.5).default(0.03).meta({
+        title: "足もとの高さ",
+        description: "画面の下の端から、キャラクタが立つ線までの高さ。画面の高さに対する割合",
+        ui: "slider",
+        step: 0.01,
+      }),
+      areaStart: z.number().min(0).max(1).default(0.04).meta({
+        title: "歩く範囲の左端",
+        description: "画面の左の端が 0、右の端が 1",
+        ui: "slider",
+        step: 0.01,
+      }),
+      areaEnd: z.number().min(0).max(1).default(0.96).meta({
+        title: "歩く範囲の右端",
+        description: "画面の左の端が 0、右の端が 1。左端より左にすると、左端と入れ替えて使う",
+        ui: "slider",
+        step: 0.01,
+      }),
+      pauseMinSeconds: z.number().min(0).max(600).default(4).meta({
+        title: "立ち止まる時間(短いとき)",
+        description: "歩いて着いたら、この時間から下の時間までのどこかで立ち止まり、また歩き出す",
+        unit: "秒",
+        step: 0.5,
+      }),
+      pauseMaxSeconds: z.number().min(0).max(600).default(14).meta({
+        title: "立ち止まる時間(長いとき)",
+        unit: "秒",
+        step: 0.5,
+      }),
+      minWalk: z.number().min(0).max(1).default(0.15).meta({
+        title: "一度に歩く距離の下限",
+        description:
+          "次に向かう場所は、いまの場所から歩く範囲の幅のこの割合以上離れた所から選ぶ。範囲が狭くて選べないときは、反対側の端へ歩く",
+        ui: "slider",
+        step: 0.05,
+      }),
+      walkYaw: z.number().min(0).max(90).default(70).meta({
+        title: "歩くときの体の向き",
+        description: "90 で真横を向いて歩き、小さくするほど顔をこちらへ向けたまま歩く",
+        unit: "度",
+        ui: "slider",
+        step: 5,
+      }),
+      turnSeconds: z.number().min(0.1).max(5).default(0.7).meta({
+        title: "振り向くのにかかる時間",
+        description: "正面から真横へ向きを変えるのにかかる時間",
+        unit: "秒",
+        ui: "slider",
+        step: 0.1,
+      }),
+      visits: z.boolean().default(true).meta({
+        title: "画面の中に寄り道する",
+        description:
+          "歩いて着いたときに、ときどき寄り道する。カメラの映像の前で腕を組んで眺めたり、名前の一覧をよじ登って見出しの線に腰かけたりする(キオスクの画面だけ。設定画面のプレビューではしない)",
+      }),
+      visitPercent: z.number().int().min(0).max(100).default(30).meta({
+        title: "寄り道する割合",
+        description: "歩いて着くたびに、この割合で寄り道する",
+        unit: "%",
+        ui: "slider",
+        step: 5,
+      }),
+      visitWatch: z.boolean().default(true).meta({
+        title: "カメラの映像を眺める",
+        description: "カメラの映像の前まで歩き、映像のほうを向いて腕を組んで眺める",
+      }),
+      visitClimb: z.boolean().default(true).meta({
+        title: "名前の一覧を登る",
+        description:
+          "名前の一覧をよじ登り、「在室」などの見出しの線に腰かけて足をぶらぶらさせる。降りるときは飛び降りる",
+      }),
+      visitMinSeconds: z.number().min(3).max(300).default(12).meta({
+        title: "寄り道している時間(短いとき)",
+        description: "この時間から下の時間までのどこかで、寄り道を終える",
+        unit: "秒",
+      }),
+      visitMaxSeconds: z.number().min(3).max(300).default(30).meta({
+        title: "寄り道している時間(長いとき)",
+        unit: "秒",
+      }),
+      climbSpeed: z.number().min(0.05).max(2).default(0.35).meta({
+        title: "登る速さ",
+        description: "1 秒に登る高さ。身長に対する割合",
+        ui: "slider",
+        step: 0.05,
+      }),
+      home: z.boolean().default(true).meta({
+        title: "定位置へ行く",
+        description:
+          "本人確認の画面と、名前の一覧から開くメンバーの操作の画面を出している間、粒になって消え、画面の右半分(下の状態のボタンより上)に大きく薄く現れる。画面を閉じると、同じように元の場所へ戻る。粒の速さと数は「切り替え」の入れ替わり方と同じ",
+      }),
+      homeOpacity: z.number().min(0.1).max(1).default(0.5).meta({
+        title: "定位置での濃さ",
+        description: "1 でそのまま、0.5 で半分透ける。後ろの名前や文字が読めるように薄くする",
+        ui: "slider",
+        step: 0.05,
+      }),
+      homeSize: z.number().min(0.3).max(1).default(0.95).meta({
+        title: "定位置での大きさ",
+        description: "画面の上の端から状態のボタンの上までの高さに対する、身長の割合",
+        unit: "倍",
+        ui: "slider",
+        step: 0.05,
+      }),
+      homeAlign: z.number().min(0).max(1).default(1).meta({
+        title: "定位置の横の位置",
+        description:
+          "画面の右半分の中のどこに立つか。0 で左の端、0.5 で真ん中、1 で右の端に体が着く",
+        ui: "slider",
+        step: 0.05,
+      }),
+      grab: z.boolean().default(true).meta({
+        title: "掴んで動かせる",
+        description:
+          "キャラクタの体を押さえたまま動かすと持ち上がり、離すと投げられる。本人確認の画面と、メンバーの詳しい画面を開いている間は掴めない。体の外の透明な所を押すと、下のボタンに届く",
+      }),
+      throwStrength: z.number().min(0).max(3).default(1).meta({
+        title: "投げる強さ",
+        description: "離したときの勢いにかける倍率。0 にすると、離した所から真下に落ちる",
+        unit: "倍",
+        ui: "slider",
+        step: 0.1,
+      }),
+      gravity: z.number().min(0.5).max(20).default(4).meta({
+        title: "重力",
+        description:
+          "大きくするほど重たく、すばやく落ちる。単位は「画面の高さ / 秒²」(4 なら、1 秒落ちると 1 秒に画面の高さの 4 倍進む速さになる)",
+        ui: "slider",
+        step: 0.5,
+      }),
+      bounce: z.number().min(0).max(0.9).default(0.3).meta({
+        title: "跳ね返り",
+        description: "床・壁・天井に当たったときに残る勢いの割合。0 にすると跳ねない",
+        ui: "slider",
+        step: 0.05,
+      }),
+      swingDamping: z.number().min(0).max(10).default(0.6).meta({
+        title: "揺れの収まりやすさ",
+        description:
+          "ぶら下がって揺れているときと、飛んでいるときの空気の抵抗。大きくするほど早く揺れが止まり、遠くまで飛ばなくなる",
+        ui: "slider",
+        step: 0.1,
+      }),
+      recoverSeconds: z.number().min(0).max(10).default(1.2).meta({
+        title: "着地してから立ち直るまで",
+        description: "膝を曲げて衝撃を受けてから、また歩き出せるようになるまで",
+        unit: "秒",
+        ui: "slider",
+        step: 0.1,
+      }),
+      flailSpeed: z.number().min(0.2).max(3).default(1).meta({
+        title: "じたばたする速さ",
+        description: "掴まれているあいだ、手足を振り回し、口をぱくぱくさせる速さ",
+        unit: "倍",
+        ui: "slider",
+        step: 0.1,
+      }),
+      click: z.boolean().default(true).meta({
+        title: "押すと反応する",
+        description:
+          "体を押してすぐ離すと、下のしぐさから 1 つを選んでして、ひとことしゃべる(「セリフの生成」で作り置きしたもの。なければ下の文)。押したまま動かすか、押し続けると掴む",
+      }),
+      clickGestures: z
+        // 選択肢の名前は、配列の中身(選択肢)のほうに付ける
+        .array(z.enum(GESTURES_TO_PLAY).meta({ enumLabels: GESTURE_LABELS }))
+        .max(GESTURES_TO_PLAY.length)
+        .default(["jump", "spin", "surprise", "wave", "cheer", "nod"])
+        .meta({
+          title: "押したときのしぐさ",
+          description: "押すたびに、この中から 1 つを選ぶ。1 つも選ばなければ、しぐさはしない",
+        }),
+      clickPhrases: z
+        .string()
+        .max(2000)
+        .default(
+          [
+            "わっ、びっくりした！",
+            "なになに？呼んだ？",
+            "くすぐったいよー",
+            "えへへ、なにか用？",
+            "おっと、押さないでー",
+          ].join("\n"),
+        )
+        .meta({
+          title: "押したときの文",
+          description:
+            "作り置きのひとことがないとき(「セリフの生成」がオフのときなど)に、1 行に 1 つずつ書いた文から選んで読む。空なら読まない",
+          ui: "textarea",
+        }),
+      clickCooldownSeconds: z.number().min(0).max(30).default(3).meta({
+        title: "次に反応するまでの時間",
+        description:
+          "続けて押されたとき、この時間がたつまでは反応しない(押した操作は下の画面に届かない)",
+        unit: "秒",
+        step: 0.5,
+      }),
+      grabHoldMs: z.number().int().min(50).max(2000).default(300).meta({
+        title: "掴むまで押し続ける時間",
+        description:
+          "押したまま動かさなくても、これだけたつと掴む。これより早く離すと「押した」になる",
+        unit: "ミリ秒",
+        step: 10,
+      }),
+      grabMoveDistance: z.number().int().min(2).max(100).default(10).meta({
+        title: "掴むまでに動かす距離",
+        description: "押したまま、これだけ動かすと掴む(画面のピクセル)",
+        unit: "px",
+      }),
+      confirmGesture: characterGesture(
+        "本人確認の画面が出たとき",
+        "wave",
+        "立ち止まってこちらを向き、このしぐさをする。本人確認の画面を閉じるまで歩き出さない",
+      ),
+      statusGestures: z
+        .object({
+          present: characterGesture("在室", "cheer"),
+          away: characterGesture("外出", "wave"),
+          left: characterGesture("帰宅", "bow"),
+        })
+        .prefault({})
+        .meta({
+          title: "状態を変えたとき",
+          description:
+            "選んだ状態ごとのしぐさ。顔・手の形・一覧のどれで変えても同じ。しぐさを終えると、また歩き出す",
+        }),
+      gestureFiles: z
+        .object({
+          wave: gestureFile("手を振る"),
+          cheer: gestureFile("両手を上げて喜ぶ"),
+          bow: gestureFile("お辞儀をする"),
+          nod: gestureFile("うなずく"),
+          jump: gestureFile("跳ねる"),
+          spin: gestureFile("くるっと回る"),
+          surprise: gestureFile("驚いてのけぞる"),
+        })
+        .prefault({})
+        .meta({
+          title: "しぐさの VRMA ファイル",
+          description:
+            "しぐさごとの VRMA ファイルの URL(/characters/ に置くなど)。あれば、コードで作った動きの代わりに使い、ファイルの長さがしぐさの長さになる。空ならコードで作った動き",
+        }),
+      gestureSpeed: z.number().min(0.3).max(3).default(1).meta({
+        title: "しぐさの速さ",
+        unit: "倍",
+        ui: "slider",
+        step: 0.1,
+      }),
+      lookAtFace: z.boolean().default(true).meta({
+        title: "前に立った人に顔を向ける",
+        description: "カメラに映ったいちばん大きな顔の方へ、首を回して顔を向ける",
+      }),
+      lookMaxAngle: z.number().min(0).max(80).default(45).meta({
+        title: "首を回す角度の上限",
+        description: "体の向きから、首を左右にこの角度まで回す(上下はこの半分まで)",
+        unit: "度",
+        ui: "slider",
+        step: 5,
+      }),
+      lookDistance: z.number().min(0.5).max(10).default(3).meta({
+        title: "人が立つ距離",
+        description:
+          "画面から、前に立つ人までの距離。画面の高さの何倍か。近くするほど、人が少し動いただけで首を大きく回す",
+        unit: "倍",
+        ui: "slider",
+        step: 0.5,
+      }),
+      lookSpread: z.number().min(0).max(3).default(1).meta({
+        title: "人の左右の位置の広がり",
+        description:
+          "カメラの映像の左右の端に映った人が、画面の中心から横にどれだけ離れているとみなすか。1 で画面の端の真ん前",
+        unit: "倍",
+        ui: "slider",
+        step: 0.1,
+      }),
+      lookHeight: z.number().min(-1).max(3).default(0.7).meta({
+        title: "人の目の高さ",
+        description:
+          "前に立つ人の目が、画面の中心からどれだけ上にあるか。画面の高さの何倍か(0.5 で画面の上の端)",
+        unit: "倍",
+        ui: "slider",
+        step: 0.1,
+      }),
+      lipSync: z.boolean().default(true).meta({
+        title: "声に合わせて口を動かす",
+        description: "読み上げやセリフの声が鳴っている間、声の大きさに合わせて口を開け閉めする",
+      }),
+      lipSyncThreshold: z.number().min(0.001).max(0.5).default(0.03).meta({
+        title: "口を開ける声の大きさ",
+        description:
+          "声の大きさ(0〜1)がこれを超えたら口を開け、この 6 割を下回ったら閉じる。口が開きっぱなしなら上げ、動かなければ下げる",
+        ui: "slider",
+        step: 0.005,
+      }),
+      blinkMinSeconds: z.number().min(0.5).max(60).default(2).meta({
+        title: "まばたきの間隔(短いとき)",
+        description: "この時間から下の時間までのどこかで、次のまばたきをする",
+        unit: "秒",
+        step: 0.5,
+      }),
+      blinkMaxSeconds: z.number().min(0.5).max(60).default(6).meta({
+        title: "まばたきの間隔(長いとき)",
+        unit: "秒",
+        step: 0.5,
+      }),
+      exposure: z.number().min(0.1).max(3).default(1).meta({
+        title: "明るさ",
+        ui: "slider",
+        step: 0.05,
+      }),
+      environmentLight: z.number().min(0).max(3).default(1).meta({
+        title: "周りからの光",
+        description: "あらゆる方向から当たる、やわらかい光の強さ",
+        ui: "slider",
+        step: 0.05,
+      }),
+      keyLight: z.number().min(0).max(5).default(1.2).meta({
+        title: "正面からの光",
+        description: "斜め上の前から当たる光の強さ。強くするほど陰影がはっきりする",
+        ui: "slider",
+        step: 0.05,
+      }),
+      shadowOpacity: z.number().min(0).max(1).default(0.3).meta({
+        title: "足もとの影の濃さ",
+        description: "0 にすると影を描かない",
+        ui: "slider",
+        step: 0.05,
+      }),
+      fov: z.number().min(5).max(60).default(20).meta({
+        title: "遠近感",
+        description:
+          "カメラの画角。大きくするほど遠近感が強くなり、画面の端ではキャラクタが斜めから見えるようになる",
+        unit: "度",
+        ui: "slider",
+        step: 1,
+      }),
+      renderScale: z.number().min(0.25).max(2).default(1).meta({
+        title: "描く細かさ",
+        description: "画面の 1 ピクセルに対する描画の細かさ。重いときは下げる",
+        unit: "倍",
+        ui: "slider",
+        step: 0.05,
+      }),
+      maxFps: z.number().int().min(5).max(60).default(30).meta({
+        title: "1 秒に描く回数の上限",
+        description: "重いときは下げる(顔認識に CPU と GPU を空けられる)",
+        unit: "回",
+        ui: "slider",
+        step: 1,
+      }),
+    },
+  ),
+
   sound: defineSection(
     {
       title: "効果音",
@@ -1176,6 +1822,61 @@ export const settingsSections = {
         true,
         200,
       ),
+      clickEnabled: z.boolean().default(true).meta({
+        title: "押したときのひとことも作る",
+        description:
+          "キャラクタを押したときのひとことも、人がいない間に作っておく。読んだものから作り直す(「キャラクタ › 反応」の「押すと反応する」がオンのとき使う)",
+      }),
+      clickCount: z.number().int().min(1).max(20).default(6).meta({
+        title: "作っておく数",
+        description: "押すたびに、この中から 1 つを選んで読む",
+        unit: "個",
+      }),
+      clickMaxLength: z.number().int().min(5).max(TTS_TEXT_MAX_LENGTH).default(30).meta({
+        title: "ひとことの長さの上限",
+        description: "超えたものは捨てて作り直す",
+        unit: "文字",
+      }),
+      clickSystemPrompt: z
+        .string()
+        .max(4000)
+        .default(
+          [
+            "あなたは大学の研究室の入口にある受付端末の画面の中に住んでいる、小さなキャラクタです。画面の中の自分が指でつつかれたときに、ひとことしゃべります。",
+            "- 話し言葉で、明るく親しみやすく。驚いたり照れたりして、少しくすっと笑える言い回しにする",
+            "- 1 文か 2 文。読み上げるので、記号・絵文字・英語・URL は使わない",
+            "- だれが押したかは分からないので、人の名前は書かない",
+            "- 天気やニュースが渡されたら、自然に軽くふれる。事故・災害・事件・病気・人の不幸は話題にしない",
+            "- 渡されていない天気・ニュース・予定を作らない",
+            "- 読み上げるのは作ってから数時間後のこともあるので、おはよう・こんばんはなど時間帯のあいさつは使わない",
+            "- 書き方の例(この文はそのまま使わず、毎回ちがう言い回しにする):",
+            "  わっ、びっくりした！どうしたの？",
+            "  くすぐったいよ。今日は寒いから、あったかくしてね",
+            "  なになに？ここでみんなが来るのを待ってるんだ",
+          ].join("\n"),
+        )
+        .meta({
+          title: "ひとことの指示(システムプロンプト)",
+          description: "押したときのひとことの口調と守ること。名前は使わない",
+          ui: "textarea",
+        }),
+      clickUserPrompt: z
+        .string()
+        .max(2000)
+        .default(
+          [
+            "日付: {date}",
+            "天気: {weather}",
+            "ニュースの見出し: {news}",
+            "{maxLength} 文字以内で、つつかれたときのひとことを作ってください。",
+          ].join("\n"),
+        )
+        .meta({
+          title: "ひとことを 1 つ作るときに渡す文",
+          description:
+            "{date} 日付、{time} 作る時刻、{weather} 天気、{news} ニュースの見出し、{maxLength} 長さの上限に置き換える。天気やニュースを渡さないときは、その行を省く",
+          ui: "textarea",
+        }),
       temperature: z.number().min(0).max(2).default(0.9).meta({
         title: "ばらつき(temperature)",
         description: "上げると毎回ちがう言い回しに、下げると落ち着いた言い回しになる",
