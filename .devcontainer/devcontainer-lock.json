@@ -1,19 +1,29 @@
 {
   "features": {
     "ghcr.io/chacchan/devcontainer-features/agents:latest": {
-      "version": "1.0.11",
-      "resolved": "ghcr.io/chacchan/devcontainer-features/agents@sha256:924fa075a6b09d295bb513c5aeff6282c74515bd1bae16751f8126f63e59cf6f",
-      "integrity": "sha256:924fa075a6b09d295bb513c5aeff6282c74515bd1bae16751f8126f63e59cf6f",
+      "version": "1.1.2",
+      "resolved": "ghcr.io/chacchan/devcontainer-features/agents@sha256:dad8a1b95790deda1d7a3b0444637e44a1798abfabc999e62d8507106cb71abb",
+      "integrity": "sha256:dad8a1b95790deda1d7a3b0444637e44a1798abfabc999e62d8507106cb71abb",
       "dependsOn": [
-        "ghcr.io/devcontainers/features/python:1"
+        "ghcr.io/devcontainers/features/python:1",
+        "ghcr.io/devcontainers/features/node:1"
+      ]
+    },
+    "ghcr.io/chacchan/devcontainer-features/gemini-dc-mcp:latest": {
+      "version": "2.1.1",
+      "resolved": "ghcr.io/chacchan/devcontainer-features/gemini-dc-mcp@sha256:009d0d61cc819a5343041c6e126e7ec68467364e373ef4b5c4b973e603a54685",
+      "integrity": "sha256:009d0d61cc819a5343041c6e126e7ec68467364e373ef4b5c4b973e603a54685",
+      "dependsOn": [
+        "ghcr.io/devcontainers/features/node:1"
       ]
     },
     "ghcr.io/chacchan/devcontainer-features/my-assets:latest": {
-      "version": "1.0.5",
-      "resolved": "ghcr.io/chacchan/devcontainer-features/my-assets@sha256:72549f48de1f4b1b4612142bb9048c5dc2a419455b9e50d1eb1597b63b95002f",
-      "integrity": "sha256:72549f48de1f4b1b4612142bb9048c5dc2a419455b9e50d1eb1597b63b95002f",
+      "version": "1.0.7",
+      "resolved": "ghcr.io/chacchan/devcontainer-features/my-assets@sha256:ac66c54b1f780f3d3831dad856b42d5f5e8860f660c0f4abc8b10a3e91f9a217",
+      "integrity": "sha256:ac66c54b1f780f3d3831dad856b42d5f5e8860f660c0f4abc8b10a3e91f9a217",
       "dependsOn": [
         "ghcr.io/chacchan/devcontainer-features/agents:latest",
+        "ghcr.io/chacchan/devcontainer-features/gemini-dc-mcp:latest",
         "ghcr.io/devcontainers/features/docker-outside-of-docker:1",
         "ghcr.io/devcontainers-extra/features/apt-packages:1"
       ]
@@ -24,14 +34,19 @@
       "integrity": "sha256:55c54412112da81b9381e470cdbbe55278564950d1ff536ce925b1e8e096babd"
     },
     "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
-      "version": "1.10.3",
-      "resolved": "ghcr.io/devcontainers/features/docker-outside-of-docker@sha256:b499ed838d362615b0681c2eca96525b009ecdbc1f2679351930b10fd3894bcd",
-      "integrity": "sha256:b499ed838d362615b0681c2eca96525b009ecdbc1f2679351930b10fd3894bcd"
+      "version": "1.11.0",
+      "resolved": "ghcr.io/devcontainers/features/docker-outside-of-docker@sha256:7e91ad401969374e320343c36866565260db6a579acec214df46e9682b4b3a52",
+      "integrity": "sha256:7e91ad401969374e320343c36866565260db6a579acec214df46e9682b4b3a52"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "1.7.1",
+      "resolved": "ghcr.io/devcontainers/features/node@sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6",
+      "integrity": "sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6"
     },
     "ghcr.io/devcontainers/features/python:1": {
-      "version": "1.8.1",
-      "resolved": "ghcr.io/devcontainers/features/python@sha256:7b35df4ff12f378effab187341b1b1b2373de6dd6d027d87aa77dd246c62b517",
-      "integrity": "sha256:7b35df4ff12f378effab187341b1b1b2373de6dd6d027d87aa77dd246c62b517"
+      "version": "1.8.2",
+      "resolved": "ghcr.io/devcontainers/features/python@sha256:3ef2d12f8b479739b5975db7029250302b9b695c31103b8d409978fa27e9fbb5",
+      "integrity": "sha256:3ef2d12f8b479739b5975db7029250302b9b695c31103b8d409978fa27e9fbb5"
     }
   }
 }
