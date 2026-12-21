@@ -8,7 +8,9 @@ import {
 import { type FormEvent, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../../api";
+import { useDialog } from "../../shared/hooks/useDialog";
 import { endsAtOf, usePausableTimeout } from "../../shared/hooks/usePausableTimeout";
+import { Icon, Identity } from "../../shared/Identity";
 import { TimeGauge } from "../../shared/TimeGauge";
 import { fill } from "../../shared/text";
 import { sound } from "../sound/sound";
@@ -89,6 +91,7 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
       );
   }, [members, member.name]);
 
+  const [managing, setManaging] = useState(false);
   const [touches, setTouches] = useState(0);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending>(null);
@@ -101,7 +104,7 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
   const timer = usePausableTimeout({
     resetKey: `${member.id}:${touches}`,
     seconds: settings.memberSheet.timeoutSeconds,
-    paused: false,
+    paused: busy,
     onExpire: onClose,
   });
 
@@ -185,6 +188,16 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
     }
   };
 
+  const dialog = useDialog(() => {
+    if (busy) return;
+    setError(null);
+    if (pending) setPending(null);
+    else if (merging) stopMerging();
+    else if (renaming !== null) setRenaming(null);
+    else if (managing) setManaging(false);
+    else onClose();
+  });
+
   /** 直す操作のボタン(状態のボタンより控えめに、下の行に並べる) */
   const edit = (label: string, onClick: () => void, disabled = busy) => (
     <button type="button" disabled={disabled} onClick={onClick} className="btn px-6 py-3 text-lg">
@@ -194,166 +207,182 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
 
   return (
     <div
+      {...dialog}
       role="dialog"
       aria-modal="true"
       aria-labelledby="member-sheet-name"
-      className="fixed inset-0 z-30 flex flex-col bg-field px-14 py-12 motion-safe:animate-fade"
+      className="scene member-scene"
       onPointerDownCapture={() => setTouches((n) => n + 1)}
       onKeyDownCapture={() => setTouches((n) => n + 1)}
     >
-      {/* 上: 名前と今の状態。キャラクタの定位置は、この右半分から下の状態のボタンの上まで */}
-      <header data-character-home="right" className="flex items-start gap-12">
-        <div className="min-w-0 flex-1">
-          {merging ? (
-            <p className="text-xl text-haze">{fill(text.mergeLead, values)}</p>
-          ) : (
-            text.lead && <p className="text-xl text-haze">{text.lead}</p>
-          )}
-          {renaming === null ? (
-            <h2
-              id="member-sheet-name"
-              className="display mt-4 text-[8.5rem] leading-none font-light motion-safe:animate-develop"
-            >
-              {member.name}
-            </h2>
-          ) : (
-            <form onSubmit={(event) => void saveName(event)} className="mt-4 grid max-w-5xl gap-5">
-              <input
+      <div className="masthead">
+        <Identity title={text.lead} />
+        <button
+          type="button"
+          className="btn ml-auto"
+          onClick={onClose}
+          disabled={busy}
+          data-sound="back"
+        >
+          <Icon name="close" />
+          {text.close}
+        </button>
+      </div>
+      <div className="member-details">
+        {/* 上: 名前と今の状態。キャラクタの定位置は、この右半分から下の状態のボタンの上まで */}
+        <header data-character-home="right" className="flex items-start gap-4">
+          <div className="min-w-0 flex-1">
+            {merging && <p className="text-xl text-haze">{fill(text.mergeLead, values)}</p>}
+            {renaming === null ? (
+              <h2
                 id="member-sheet-name"
-                // biome-ignore lint/a11y/noAutofocus: 名前を変えるボタンを押した直後に打てるようにする
-                autoFocus
-                value={renaming}
-                maxLength={64}
-                onChange={(event) => setRenaming(event.target.value)}
-                aria-label={text.rename}
-                className="display w-full border-b border-paper/60 bg-transparent pb-2 text-7xl font-light outline-none focus:border-paper"
-              />
-              <div className="flex gap-4">
-                <button type="submit" disabled={busy} className="btn btn-solid px-8 py-3 text-xl">
-                  {text.renameSave}
-                </button>
+                data-long={member.name.length > 10}
+                className="display scene-name motion-safe:animate-develop"
+              >
+                {member.name}
+              </h2>
+            ) : (
+              <form
+                onSubmit={(event) => void saveName(event)}
+                className="mt-4 grid max-w-5xl gap-5"
+              >
+                <input
+                  id="member-sheet-name"
+                  // biome-ignore lint/a11y/noAutofocus: 名前を変えるボタンを押した直後に打てるようにする
+                  autoFocus
+                  value={renaming}
+                  maxLength={64}
+                  onChange={(event) => setRenaming(event.target.value)}
+                  aria-label={text.rename}
+                  className="display w-full border-b border-paper/60 bg-transparent pb-2 text-7xl font-light outline-none focus:border-paper"
+                />
+                <div className="flex gap-4">
+                  <button type="submit" disabled={busy} className="btn btn-solid px-8 py-3 text-xl">
+                    {text.renameSave}
+                  </button>
+                  <button
+                    type="button"
+                    data-sound="back"
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setRenaming(null);
+                    }}
+                    className="btn px-8 py-3 text-xl"
+                  >
+                    {text.cancel}
+                  </button>
+                </div>
+              </form>
+            )}
+            {text.current && <p className="mt-8 text-2xl">{fill(text.current, values)}</p>}
+            <p className="mt-2 text-xl text-haze">
+              {fill(local ? text.local : text.upstream, values)}
+            </p>
+            {error && (
+              <p className="mt-4 text-xl text-warn" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+          <Portrait member={member} className="member-photo" />
+        </header>
+
+        {/* 中: 状態を変えるボタン(この画面の主役)。まとめる先を選ぶあいだは、上流のメンバーの一覧 */}
+        {merging ? (
+          <div
+            role="listbox"
+            aria-label={fill(text.mergeLead, values)}
+            data-character-home-floor
+            className="mt-6 grid min-h-36 flex-1 auto-rows-min grid-cols-1 gap-3 overflow-y-auto p-2 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            {targets.map((target) => {
+              const chosen = target.id === mergeInto?.id;
+              return (
                 <button
+                  key={target.id}
                   type="button"
-                  data-sound="back"
+                  role="option"
+                  aria-selected={chosen}
                   disabled={busy}
+                  data-sound="select"
                   onClick={() => {
                     setError(null);
-                    setRenaming(null);
+                    setMergeInto(target);
+                    setPending("merge");
                   }}
-                  className="btn px-8 py-3 text-xl"
+                  // 選んだ人は塗る。触れたあとも :hover が残る画面があるので、btn-solid(hover で抜ける)ではなく
+                  // aria-selected で塗る(utilities は .btn の hover より強い)
+                  className="btn min-h-20 justify-start gap-4 px-4 py-3 text-left text-2xl aria-selected:border-paper aria-selected:bg-paper aria-selected:text-field"
                 >
-                  {text.cancel}
+                  <Portrait member={target} className="size-12" />
+                  <span className="min-w-0 truncate">{target.name}</span>
                 </button>
-              </div>
-            </form>
-          )}
-          {text.current && <p className="mt-8 text-2xl">{fill(text.current, values)}</p>}
-          <p className="mt-2 text-xl text-haze">
-            {fill(local ? text.local : text.upstream, values)}
-          </p>
-          {error && (
-            <p className="mt-4 text-xl text-warn" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-        <Portrait member={member} className="size-48" />
-      </header>
+              );
+            })}
+          </div>
+        ) : (
+          <div data-character-home-floor className="choices mt-auto">
+            {ATTENDANCE_STATUSES.map((status, index) => {
+              const isCurrent = status === member.status;
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  disabled={isCurrent || busy || !!pending || renaming !== null}
+                  data-sound="confirm"
+                  onClick={() => onSelect(status)}
+                  className="btn choice"
+                  data-current={isCurrent}
+                  style={{ animationDelay: `${65 + index * 55}ms` }}
+                >
+                  <Icon name={status} />
+                  <span className="choice-title">
+                    <span className="display text-4xl font-medium">{labels[status]}</span>
+                    {isCurrent && settings.confirmText.currentBadge && (
+                      <span className="text-base">{settings.confirmText.currentBadge}</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-      {/* 中: 状態を変えるボタン(この画面の主役)。まとめる先を選ぶあいだは、上流のメンバーの一覧 */}
-      {merging ? (
-        <div
-          role="listbox"
-          aria-label={fill(text.mergeLead, values)}
-          data-character-home-floor
-          className="mt-10 grid min-h-0 flex-1 auto-rows-min grid-cols-4 gap-3 overflow-y-auto pr-2"
-        >
-          {targets.map((target) => {
-            const chosen = target.id === mergeInto?.id;
-            return (
+        {/* 下: 直す操作と閉じる。消す前・まとめる前の確認は、この行を置き換えて出す */}
+        <div className="sheet-tools">
+          {pending ? (
+            <>
+              <p className="mr-auto self-center text-2xl leading-snug text-warn" role="alert">
+                {fill(
+                  pending === "merge"
+                    ? text.confirmMerge
+                    : pending === "faces"
+                      ? text.confirmDeleteFaces
+                      : text.confirmDeleteMember,
+                  values,
+                )}
+              </p>
               <button
-                key={target.id}
                 type="button"
-                role="option"
-                aria-selected={chosen}
+                data-sound="none"
                 disabled={busy}
-                data-sound="select"
-                onClick={() => {
-                  setError(null);
-                  setMergeInto(target);
-                  setPending("merge");
-                }}
-                // 選んだ人は塗る。触れたあとも :hover が残る画面があるので、btn-solid(hover で抜ける)ではなく
-                // aria-selected で塗る(utilities は .btn の hover より強い)
-                className="btn min-h-20 justify-start gap-4 px-4 py-3 text-left text-2xl aria-selected:border-paper aria-selected:bg-paper aria-selected:text-field"
+                onClick={() => void remove()}
+                className="btn shrink-0 border-warn px-10 py-4 text-xl text-warn"
               >
-                <Portrait member={target} className="size-12" />
-                <span className="min-w-0 truncate">{target.name}</span>
+                {pending === "merge" ? text.confirmMergeYes : text.confirmYes}
               </button>
-            );
-          })}
-        </div>
-      ) : (
-        <div data-character-home-floor className="mt-auto grid grid-cols-3 gap-4">
-          {ATTENDANCE_STATUSES.map((status, index) => {
-            const isCurrent = status === member.status;
-            return (
               <button
-                key={status}
                 type="button"
-                disabled={isCurrent || busy}
-                data-sound="confirm"
-                onClick={() => onSelect(status)}
-                className="btn h-40 flex-col items-start justify-end p-6 text-left motion-safe:animate-rise"
-                style={{ animationDelay: `${150 + index * 90}ms` }}
+                data-sound="back"
+                disabled={busy}
+                onClick={() => (pending === "merge" ? stopMerging() : setPending(null))}
+                className="btn shrink-0 px-8 py-4 text-xl"
               >
-                <span className="flex w-full items-baseline justify-between">
-                  <span className="display text-4xl font-medium">{labels[status]}</span>
-                  {isCurrent && settings.confirmText.currentBadge && (
-                    <span className="text-base">{settings.confirmText.currentBadge}</span>
-                  )}
-                </span>
+                {text.cancel}
               </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 下: 直す操作と閉じる。消す前・まとめる前の確認は、この行を置き換えて出す */}
-      <div className="rule mt-8 flex min-h-20 items-end gap-4 pt-6">
-        {pending ? (
-          <>
-            <p className="mr-auto self-center text-2xl leading-snug text-warn" role="alert">
-              {fill(
-                pending === "merge"
-                  ? text.confirmMerge
-                  : pending === "faces"
-                    ? text.confirmDeleteFaces
-                    : text.confirmDeleteMember,
-                values,
-              )}
-            </p>
-            <button
-              type="button"
-              data-sound="none"
-              disabled={busy}
-              onClick={() => void remove()}
-              className="btn shrink-0 border-warn px-10 py-4 text-xl text-warn"
-            >
-              {pending === "merge" ? text.confirmMergeYes : text.confirmYes}
-            </button>
-            <button
-              type="button"
-              data-sound="back"
-              disabled={busy}
-              onClick={() => (pending === "merge" ? stopMerging() : setPending(null))}
-              className="btn shrink-0 px-8 py-4 text-xl"
-            >
-              {text.cancel}
-            </button>
-          </>
-        ) : merging ? (
-          <>
+            </>
+          ) : merging ? (
             <button
               type="button"
               data-sound="back"
@@ -362,67 +391,66 @@ export function MemberSheet({ member, settings, onSelect, onClose }: Props) {
             >
               {text.cancel}
             </button>
-            <button
-              type="button"
-              data-sound="back"
-              onClick={onClose}
-              className="btn ml-auto px-8 py-4 text-xl"
-            >
-              {text.close}
-            </button>
-          </>
-        ) : (
-          <>
-            <Link
-              to={`/register?member=${encodeURIComponent(member.id)}`}
-              className="btn px-6 py-3 text-lg"
-            >
-              {text.addFace}
-            </Link>
-            {editable && (
+          ) : (
+            renaming === null && (
               <>
-                {edit(
-                  text.rename,
-                  () => {
-                    setError(null);
-                    setRenaming(member.name);
-                  },
-                  busy || renaming !== null,
+                <Link to={`/register?member=${encodeURIComponent(member.id)}`} className="btn">
+                  <Icon name="add" />
+                  {text.addFace}
+                </Link>
+                {editable && (
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-expanded={managing}
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setManaging(!managing);
+                    }}
+                  >
+                    <Icon name="settings" />
+                    メンバーの管理 {managing ? "−" : "＋"}
+                  </button>
                 )}
-                {member.faceCount > 0 &&
-                  edit(text.deleteFaces, () => {
-                    setError(null);
-                    setPending("faces");
-                  })}
-                {edit(text.deleteMember, () => {
-                  setError(null);
-                  setPending("member");
-                })}
-                {targets.length > 0 &&
-                  edit(text.merge, () => {
-                    setError(null);
-                    setRenaming(null);
-                    setMerging(true);
-                  })}
+                {editable && managing && (
+                  <>
+                    {edit(
+                      text.rename,
+                      () => {
+                        setError(null);
+                        setRenaming(member.name);
+                      },
+                      busy || renaming !== null,
+                    )}
+                    {member.faceCount > 0 &&
+                      edit(text.deleteFaces, () => {
+                        setError(null);
+                        setPending("faces");
+                      })}
+                    {edit(text.deleteMember, () => {
+                      setError(null);
+                      setPending("member");
+                    })}
+                    {targets.length > 0 &&
+                      edit(text.merge, () => {
+                        setError(null);
+                        setRenaming(null);
+                        setMerging(true);
+                      })}
+                  </>
+                )}
               </>
-            )}
-            <button
-              type="button"
-              data-sound="back"
-              onClick={onClose}
-              className="btn ml-auto px-8 py-4 text-xl"
-            >
-              {text.close}
-            </button>
-          </>
-        )}
+            )
+          )}
+        </div>
       </div>
-
       {timer && (
         <TimeGauge
           key={`sheet-${timer.round}`}
           seconds={timer.seconds}
           endsAt={endsAtOf(timer)}
+          paused={timer.paused}
           className="h-1.5"
         />
       )}

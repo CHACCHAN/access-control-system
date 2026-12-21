@@ -1,169 +1,182 @@
-import type { AttendanceStatus, Settings } from "@acs/contracts";
-import type { ReactNode } from "react";
+import { ATTENDANCE_STATUSES, type AttendanceStatus, type Settings } from "@acs/contracts";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
+import { Icon } from "../../shared/Identity";
+import { BoardClock } from "./BoardClock";
+import { MemberLoadState } from "./MembersProvider";
 import { Portrait } from "./Portrait";
+import { normalizeName, rosterFor } from "./roster";
 import type { Member } from "./types";
 
-const formatTime = (date: Date) =>
-  date.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+type Filter = AttendanceStatus | "all";
+const filters: Filter[] = ["all", ...ATTENDANCE_STATUSES];
+const time = new Intl.DateTimeFormat("ja-JP", { hour: "2-digit", minute: "2-digit" });
 
-/** 初回表示で行を上から順に出すときの間隔 */
-const STAGGER_MS = 45;
-
-type Text = Settings["kioskText"];
-
-function GroupHeader({ label, count, unit }: { label: string; count: number; unit: string }) {
-  return (
-    // 下の端(見出しの線)は、キャラクタがよじ登って腰かける所(寄り道)
-    <header data-character-ledge className="flex items-end justify-between pb-2">
-      <h2 className="display text-3xl font-light">{label}</h2>
-      <p className="flex items-baseline gap-1.5">
-        <span className="font-figure text-5xl leading-none font-light">{count}</span>
-        {unit && <span className="text-haze">{unit}</span>}
-      </p>
-    </header>
-  );
+interface BoardProps {
+  members: Member[] | null;
+  settings: Settings;
+  idle: boolean;
+  changeId?: number;
+  onSelect?: (member: Member) => void;
 }
 
-function Empty({ children }: { children: string }) {
-  if (!children) return <div className="rule" />;
-  return <p className="rule py-4 text-xl text-haze">{children}</p>;
-}
-
-/** 押すとメンバーの操作の画面を開く。onSelect がなければ押せない行にする */
-type Select = ((member: Member) => void) | undefined;
-
-/** 行の中身。押せるときはボタンにする */
-function Pressable(props: {
-  onSelect: Select;
-  member: Member;
-  className: string;
-  children: ReactNode;
-}) {
-  const { onSelect, member, className, children } = props;
-  if (!onSelect) return <div className={className}>{children}</div>;
-  return (
-    <button
-      type="button"
-      data-sound="select"
-      onClick={() => onSelect(member)}
-      className={`${className} cursor-pointer text-left transition-colors hover:bg-paper/8 active:bg-paper/12`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Rows(props: {
-  members: Member[];
-  offset: number;
-  dim: boolean;
-  text: Text;
-  onSelect: Select;
-}) {
-  const { members, offset, dim, text, onSelect } = props;
-  return (
-    // 見出しの下の線は一覧全体に引く(2 列なので、行の線だけだと 1 人のとき半分で切れる)。
-    // 行どうしの線は 2 行目から
-    <ul className="rule grid grid-cols-2 gap-x-10">
-      {members.map((member, index) => (
-        <li
-          key={member.id}
-          className="rule motion-safe:animate-rise [&:nth-child(-n+2)]:border-t-0"
-          style={{ animationDelay: `${(offset + index) * STAGGER_MS}ms` }}
-        >
-          <Pressable
-            onSelect={onSelect}
-            member={member}
-            className="-mx-3 flex w-[calc(100%+1.5rem)] items-center gap-4 px-3 py-3.5"
-          >
-            <Portrait member={member} className="size-12" />
-            <span
-              className={`min-w-0 flex-1 truncate text-[1.75rem] font-medium ${dim ? "text-paper/85" : ""}`}
-            >
-              {member.name}
-            </span>
-            <span className="flex items-baseline gap-1 text-haze">
-              <span className="font-figure text-2xl font-normal tabular-nums">
-                {formatTime(member.since)}
-              </span>
-              {text.sinceSuffix && <span className="text-sm">{text.sinceSuffix}</span>}
-            </span>
-          </Pressable>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/**
- * 在室状態ごとにメンバーを並べる。帰宅した人は名前だけを薄く並べる。
- * onSelect を渡すと、名前を押してメンバーの操作の画面を開けるようにする
- */
-export function MemberBoard({
+export const MemberBoard = memo(function MemberBoard({
   members,
   settings,
+  idle,
+  changeId,
   onSelect,
-}: {
-  members: Member[];
-  settings: Settings;
-  onSelect?: (member: Member) => void;
-}) {
-  const pick = (status: AttendanceStatus) =>
-    members
-      .filter((member) => member.status === status)
-      .sort((a, b) => a.since.getTime() - b.since.getTime());
-  const present = pick("present");
-  const away = pick("away");
-  const home = pick("left");
-  const labels = settings.status.labels;
+}: BoardProps) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const [search, setSearch] = useState<string | null>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const labels = { all: "全員", ...settings.status.labels };
   const text = settings.kioskText;
+  const query = normalizeName(search ?? "");
+  const { groups, total } = useMemo(() => rosterFor(members ?? [], query), [members, query]);
 
+  // 離席・状態変更のあとに次の人が前の絞り込みを引き継がないようにする
+  const previousChange = useRef(changeId);
+  useEffect(() => {
+    if (!idle && previousChange.current === changeId) return;
+    previousChange.current = changeId;
+    setFilter("all");
+    setSearch(null);
+  }, [idle, changeId]);
+
+  const closeSearch = () => {
+    setSearch(null);
+    searchButton.current?.focus();
+  };
+
+  if (members?.length === 0 && text.registerButton) {
+    return (
+      <section className="board on-paper" aria-label="メンバー一覧">
+        <BoardClock />
+        <div className="flex flex-1 flex-col items-start justify-center gap-5 overflow-auto border-t border-field py-8 motion-safe:animate-rise">
+          <h2 className="display text-3xl font-medium lg:text-4xl">まだメンバーがいません</h2>
+          <p className="text-lg text-deep">顔を登録すると、ここに名前と在室状態が表示されます。</p>
+          <Link className="btn btn-solid" to="/register">
+            <Icon name="add" />
+            {text.registerButton}
+          </Link>
+        </div>
+      </section>
+    );
+  }
   return (
-    <div className="grid content-start gap-9">
-      <section>
-        <GroupHeader label={labels.present} count={present.length} unit={text.countUnit} />
-        {present.length === 0 ? (
-          <Empty>{text.empty.present}</Empty>
+    <section className="board on-paper" aria-label="メンバー一覧">
+      <BoardClock />
+      <fieldset className="board-filters" aria-label="状態で絞り込み">
+        {filters.map((key) => (
+          <button
+            type="button"
+            key={key}
+            aria-pressed={key === filter}
+            onClick={() => setFilter(filter === key ? "all" : key)}
+          >
+            <span>{labels[key]}</span>
+            <strong className="font-figure">
+              {members ? (key === "all" ? total : groups[key].length) : "–"}
+            </strong>
+            {text.countUnit && <span className="unit">{text.countUnit}</span>}
+          </button>
+        ))}
+        <button
+          type="button"
+          ref={searchButton}
+          aria-label={search === null ? "名前をさがす" : "検索を閉じる"}
+          aria-expanded={search !== null}
+          onClick={() => {
+            if (search === null) {
+              setSearch("");
+              setFilter("all");
+            } else closeSearch();
+          }}
+        >
+          <Icon name={search === null ? "search" : "close"} />
+        </button>
+      </fieldset>
+      {search !== null && (
+        <input
+          // biome-ignore lint/a11y/noAutofocus: 検索を押した直後に入力できるようにする
+          autoFocus
+          type="search"
+          className="field mt-2"
+          maxLength={64}
+          value={search}
+          placeholder="名前をさがす"
+          aria-label="名前をさがす"
+          autoComplete="off"
+          onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) closeSearch();
+          }}
+        />
+      )}
+      <div data-character-spot="climb" className="roster" key={`${filter}:${query}`}>
+        {!members ? (
+          <MemberLoadState />
+        ) : query && !total ? (
+          <p role="status">該当する名前がありません</p>
         ) : (
-          <Rows members={present} offset={0} dim={false} text={text} onSelect={onSelect} />
+          ATTENDANCE_STATUSES.map((status) => {
+            const rows = groups[status];
+            if (filter !== "all" && filter !== status) return null;
+            if (filter === "all" && query && !rows.length) return null;
+            return (
+              <section key={status} data-group={status}>
+                <h2 data-character-ledge>
+                  <Icon name={status} />
+                  {labels[status]}
+                </h2>
+                {!rows.length &&
+                  (query ? (
+                    <p role="status">該当する名前がありません</p>
+                  ) : (
+                    text.empty[status] && <p>{text.empty[status]}</p>
+                  ))}
+                <ul>
+                  {rows.map((member, index) => {
+                    const content = (
+                      <>
+                        {status !== "left" && <Portrait member={member} className="size-9" />}
+                        <span className="min-w-0 flex-1 truncate">{member.name}</span>
+                        {status !== "left" && (
+                          <time dateTime={member.since.toISOString()}>
+                            <span className="font-figure">{time.format(member.since)}</span>
+                            {text.sinceSuffix}
+                          </time>
+                        )}
+                        {onSelect && <Icon name="next" />}
+                      </>
+                    );
+                    return (
+                      <li
+                        key={member.id}
+                        style={{ animationDelay: `${Math.min(8, index) * 26}ms` }}
+                      >
+                        {onSelect ? (
+                          <button
+                            type="button"
+                            data-sound="select"
+                            title={member.name}
+                            onClick={() => onSelect(member)}
+                          >
+                            {content}
+                          </button>
+                        ) : (
+                          <div title={member.name}>{content}</div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            );
+          })
         )}
-      </section>
-
-      <section>
-        <GroupHeader label={labels.away} count={away.length} unit={text.countUnit} />
-        {away.length === 0 ? (
-          <Empty>{text.empty.away}</Empty>
-        ) : (
-          <Rows members={away} offset={present.length} dim text={text} onSelect={onSelect} />
-        )}
-      </section>
-
-      <section>
-        <GroupHeader label={labels.left} count={home.length} unit={text.countUnit} />
-        {home.length === 0 ? (
-          <Empty>{text.empty.left}</Empty>
-        ) : (
-          <ul className="rule flex flex-wrap gap-x-7 pt-3 text-xl text-haze">
-            {home.map((member, index) => (
-              <li
-                key={member.id}
-                className="motion-safe:animate-fade"
-                style={{
-                  animationDelay: `${(present.length + away.length + index) * STAGGER_MS}ms`,
-                }}
-              >
-                <Pressable
-                  onSelect={onSelect}
-                  member={member}
-                  className="-mx-2 block px-2 py-1 whitespace-nowrap"
-                >
-                  {member.name}
-                </Pressable>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </div>
+      </div>
+    </section>
   );
-}
+});

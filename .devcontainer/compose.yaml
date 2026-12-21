@@ -5,6 +5,7 @@ name: acs-dev
 
 services:
   workspace:
+    init: true
     build:
       context: .
       dockerfile: Dockerfile

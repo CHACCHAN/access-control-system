@@ -1,11 +1,11 @@
 import type { Settings } from "@acs/contracts";
 import { useState } from "react";
+import { Icon } from "../../shared/Identity";
 import { fill, Lines } from "../../shared/text";
+import { Portrait } from "../members/Portrait";
+import { normalizeName as normalize } from "../members/roster";
 import type { Member } from "../members/types";
 import { sound } from "../sound/sound";
-
-/** 名前の比べ方。空白の有無と大文字・小文字は区別しない */
-const normalize = (name: string) => name.replace(/\s+/g, "").toLowerCase();
 
 interface Props {
   members: Member[];
@@ -38,7 +38,7 @@ export function MemberPicker({ members, text, onPick, onAdd }: Props) {
       )}
 
       <form
-        className="mt-10 flex items-end gap-6"
+        className="picker-form"
         onSubmit={(event) => {
           event.preventDefault();
           if (canAdd) onAdd(name);
@@ -49,28 +49,28 @@ export function MemberPicker({ members, text, onPick, onAdd }: Props) {
           }
         }}
       >
-        <input
-          // biome-ignore lint/a11y/noAutofocus: キオスクでは開いたらすぐ名前を打てるようにする
-          autoFocus
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={text.searchPlaceholder}
-          aria-label={text.searchPlaceholder || "名前"}
-          maxLength={64}
-          className="min-w-0 flex-1 border-0 border-b border-paper/50 bg-transparent px-1 py-3 text-4xl font-light text-paper placeholder:text-haze focus:border-paper focus:shadow-[inset_0_-1px_0_var(--color-paper)] focus-visible:outline-none"
-        />
+        <label className="flex w-full items-center gap-3 border-b border-field bg-field/5 px-4 focus-within:ring-2">
+          <Icon name="search" />
+          <input
+            type="search"
+            autoComplete="off" // biome-ignore lint/a11y/noAutofocus: キオスクでは開いたらすぐ名前を打てるようにする
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={text.searchPlaceholder}
+            aria-label={text.searchPlaceholder || "名前"}
+            maxLength={64}
+            className="min-w-0 flex-1 bg-transparent py-3 text-lg font-medium text-field placeholder:text-field/70 focus-visible:outline-none"
+          />
+        </label>
         {canAdd && text.addButton && (
-          <button
-            type="submit"
-            data-sound="select"
-            className="btn btn-solid shrink-0 px-6 py-4 text-xl"
-          >
+          <button type="submit" data-sound="select" className="btn btn-solid w-full wrap-anywhere">
             {fill(text.addButton, { name })}
           </button>
         )}
       </form>
 
-      <div className="scroll-fade -mr-8 mt-6 min-h-0 flex-1 overflow-y-auto pr-[calc(2rem-9px)] pb-12 [scrollbar-gutter:stable]">
+      <div className="picker-results">
         {shown.length === 0 ? (
           <p className="rule py-5 text-xl text-haze">
             {members.length === 0 ? text.emptyList : text.noMatch}
@@ -80,21 +80,23 @@ export function MemberPicker({ members, text, onPick, onAdd }: Props) {
             {shown.map((member, index) => (
               <li
                 key={member.id}
-                className="rule motion-safe:animate-rise"
-                style={{ animationDelay: `${Math.min(index, 12) * 40}ms` }}
+                className="motion-safe:animate-rise"
+                style={{ animationDelay: `${Math.min(index, 8) * 26}ms` }}
               >
                 <button
                   type="button"
                   data-sound="select"
                   onClick={() => onPick(member)}
-                  className="flex w-full items-baseline justify-between gap-6 py-4 text-left transition-colors hover:bg-paper/5 focus-visible:bg-paper/10 focus-visible:outline-none"
+                  className="flex w-full items-center gap-3 border-b border-field/20 py-3 text-left transition-colors hover:bg-field/5 focus-visible:bg-field/10 focus-visible:outline-offset-[-2px]"
                 >
-                  <span className="min-w-0 truncate text-[1.75rem] font-medium">{member.name}</span>
+                  <Portrait member={member} className="size-10" />
+                  <span className="min-w-0 flex-1 truncate text-xl font-medium">{member.name}</span>
                   <span className="shrink-0 text-lg text-haze">
                     {member.faceCount > 0
                       ? fill(text.faceCount, { count: member.faceCount })
                       : text.noFace}
                   </span>
+                  <Icon name="next" />
                 </button>
               </li>
             ))}

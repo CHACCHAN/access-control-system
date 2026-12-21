@@ -34,7 +34,7 @@ const switchedOff = (group: LayoutGroup, key: SettingKey, rows: RowState) =>
 /** スイッチがオフのとき、そのことを知らせる文 */
 function OffNote({ by, short }: { by: SettingKey; short?: boolean }) {
   return (
-    <p className={short ? "text-base text-field/70" : "pt-1 pb-3 text-base text-field/70"}>
+    <p className={short ? "text-base text-field/85" : "pt-1 pb-3 text-base text-field/85"}>
       {short
         ? `「${titleOf(by)}」がオフなので使われません`
         : `「${titleOf(by)}」がオフのあいだ、このまとまりの設定は使われません`}
@@ -55,10 +55,10 @@ function GroupBlock(props: {
   const off = group.enabledBy !== undefined && rows.value(group.enabledBy) === false;
   const switchHere = group.enabledBy !== undefined && keys.includes(group.enabledBy);
   return (
-    <section className="mt-12">
+    <section className="mt-8">
       {showTitle && group.title && (
         <div className="mb-2 flex flex-wrap items-baseline gap-x-4">
-          <h3 className="display text-3xl font-light">{group.title}</h3>
+          <h3 className="display text-2xl font-medium">{group.title}</h3>
           {off && !switchHere && group.enabledBy && <OffNote by={group.enabledBy} short />}
         </div>
       )}
@@ -101,8 +101,8 @@ function AdvancedBlock(props: {
         onClick={onToggle}
         className="flex w-full flex-wrap items-baseline gap-x-4 py-4 text-left disabled:cursor-default"
       >
-        <span className="display text-3xl font-light">詳しい設定</span>
-        <span className="text-field/70">
+        <span className="display text-2xl font-medium">詳しい設定</span>
+        <span className="text-field/85">
           {keys.length} 件{changed > 0 && `、うち ${changed} 件を初期値から変えています`}
         </span>
         {!forced && (
@@ -113,7 +113,7 @@ function AdvancedBlock(props: {
       </button>
       {shown && (
         <div id={panelId}>
-          <p className="text-field/70">
+          <p className="text-field/85">
             ふだんは変えなくてよい、細かい調整です。困ったときだけ変えてください
           </p>
           {groups.map((group, i) => (
@@ -145,9 +145,9 @@ export function PageView(props: {
   const forced = advancedKeys.some((key) => rows.dirty(key) || rows.error(key));
   return (
     <div className="max-w-5xl motion-safe:animate-fade">
-      <p className="text-lg text-field/60">{category.title}</p>
-      <h2 className="display text-5xl font-light">{page.title}</h2>
-      {page.description && <p className="mt-3 text-lg text-field/70">{page.description}</p>}
+      <p className="text-lg text-field/85">{category.title}</p>
+      <h2 className="display text-3xl font-medium md:text-5xl">{page.title}</h2>
+      {page.description && <p className="mt-3 text-lg text-field/85">{page.description}</p>}
       {page.panels?.top === "upstream" && <UpstreamPanel />}
       {page.panels?.top === "update" && <UpdatePanel />}
       {page.panels?.top === "power" && <PowerPanel />}
@@ -181,20 +181,20 @@ export function SearchView(props: {
   const count = hits.reduce((sum, hit) => sum + hit.keys.length, 0);
   return (
     <div className="max-w-5xl motion-safe:animate-fade">
-      <h2 className="display text-5xl font-light">「{query.trim()}」をさがした結果</h2>
-      <p className="mt-3 text-lg text-field/70">
+      <h2 className="display text-3xl font-medium md:text-5xl">「{query.trim()}」をさがした結果</h2>
+      <p className="mt-3 text-lg text-field/85">
         {count > 0
           ? `${hits.length} ページで ${count} 件見つかりました。ここでそのまま変えられます`
           : "見つかりませんでした。別の言葉か、短い言葉でさがしてください"}
       </p>
       {hits.map(({ category, page, keys }) => (
-        <section key={page.id} className="mt-12">
+        <section key={page.id} className="mt-8">
           <button
             type="button"
             onClick={() => onOpenPage(page)}
             className="mb-2 text-left text-xl underline-offset-4 hover:underline"
           >
-            <span className="text-field/60">{category.title} › </span>
+            <span className="text-field/85">{category.title} › </span>
             <span className="font-medium">{page.title}</span>
           </button>
           {keys.map((key) => {
@@ -226,7 +226,7 @@ function FieldRow(props: { settingKey: SettingKey; rows: RowState; dimmed: boole
   return (
     <section
       className={`relative grid gap-4 border-t border-dotted border-field/30 py-6 transition-opacity ${
-        wide ? "" : "lg:grid-cols-[20rem_minmax(0,1fr)] lg:gap-10"
+        wide ? "" : "lg:grid-cols-[minmax(14rem,38%)_minmax(0,1fr)] lg:gap-8"
       } ${dimmed ? "opacity-45" : ""}`}
     >
       {/* 未保存の変更がある項目は、左端に線を引く */}
@@ -237,12 +237,12 @@ function FieldRow(props: { settingKey: SettingKey; rows: RowState; dimmed: boole
         <label htmlFor={key} className="text-lg font-medium">
           {field.node.title}
         </label>
-        {field.node.description && <p className="mt-1 text-field/70">{field.node.description}</p>}
+        {field.node.description && <p className="mt-1 text-field/85">{field.node.description}</p>}
         {rows.overridden(key) && (
           <button
             type="button"
             onClick={() => rows.reset(key)}
-            className="mt-2 block text-sm text-field/70 underline underline-offset-4 hover:text-field"
+            className="mt-2 block text-sm text-field/85 underline underline-offset-4 hover:text-field"
           >
             初期値に戻す
           </button>

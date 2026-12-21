@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/ui/acs-logo-banner.png" alt="ACS — Access Control System" width="100%" />
+</p>
+
 # access-control-system (ACS2.0)
 
 顔認証とジェスチャーで研究室の在室状態(在室・外出・帰宅)を管理するキオスク。カメラの前に立った人を顔で見分けて名前で呼び、確認画面のボタンか手の形(グー・チョキ・パー)で状態を記録する。

@@ -1,6 +1,7 @@
 import type { AboutResponse, Settings, TtsSpeaker } from "@acs/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../../api";
+import { OrbitMark } from "../../shared/Identity";
 
 const formatDateTime = (iso: string) =>
   new Date(iso).toLocaleString("ja-JP", {
@@ -76,7 +77,8 @@ export function AboutPanel({ settings }: { settings: Settings }) {
 
       {about ? (
         <>
-          <div className="mt-6 flex flex-wrap items-end gap-x-8 gap-y-2">
+          <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+            <OrbitMark className="w-16 text-field" />
             <p className="font-figure text-7xl leading-none font-extralight tabular-nums">
               {about.version}
             </p>

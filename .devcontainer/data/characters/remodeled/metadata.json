@@ -1,0 +1,197 @@
+{
+  "models": {
+    "standard": {
+      "name": "StandardSuitAvatar_v4_Ultra",
+      "version": "5.0.0"
+    },
+    "chibi": {
+      "name": "ChibiBusinessAvatar",
+      "version": "2.0.0"
+    },
+    "heroic": {
+      "name": "HeroicBusinessAvatar",
+      "version": "2.0.0"
+    }
+  },
+  "extension": {
+    "expressions": {
+      "custom": {},
+      "preset": {
+        "aa": {
+          "isBinary": true,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "angry": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "blink": {
+          "isBinary": true,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "blinkLeft": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "blinkRight": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "ee": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "happy": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "ih": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "lookDown": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "lookLeft": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "lookRight": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "lookUp": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "neutral": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "oh": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "ou": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "relaxed": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "sad": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        },
+        "surprised": {
+          "isBinary": false,
+          "overrideBlink": "none",
+          "overrideLookAt": "none",
+          "overrideMouth": "none"
+        }
+      }
+    },
+    "firstPerson": {},
+    "humanoid": {
+      "humanBones": [
+        "chest",
+        "head",
+        "hips",
+        "leftFoot",
+        "leftHand",
+        "leftLowerArm",
+        "leftLowerLeg",
+        "leftShoulder",
+        "leftToes",
+        "leftUpperArm",
+        "leftUpperLeg",
+        "neck",
+        "rightFoot",
+        "rightHand",
+        "rightLowerArm",
+        "rightLowerLeg",
+        "rightShoulder",
+        "rightToes",
+        "rightUpperArm",
+        "rightUpperLeg",
+        "spine"
+      ]
+    },
+    "lookAt": {
+      "offsetFromHeadBone": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rangeMapHorizontalInner": {
+        "inputMaxValue": 90.0,
+        "outputScale": 10.0
+      },
+      "rangeMapHorizontalOuter": {
+        "inputMaxValue": 90.0,
+        "outputScale": 10.0
+      },
+      "rangeMapVerticalDown": {
+        "inputMaxValue": 90.0,
+        "outputScale": 10.0
+      },
+      "rangeMapVerticalUp": {
+        "inputMaxValue": 90.0,
+        "outputScale": 10.0
+      },
+      "type": "bone"
+    },
+    "meta": {
+      "allowAntisocialOrHateUsage": false,
+      "allowExcessivelySexualUsage": false,
+      "allowExcessivelyViolentUsage": false,
+      "allowPoliticalOrReligiousUsage": false,
+      "allowRedistribution": false,
+      "authors": [
+        "Gemini 3D Avatar Pipeline"
+      ],
+      "avatarPermission": "everyone",
+      "commercialUsage": "personalNonProfit",
+      "creditNotation": "unnecessary",
+      "licenseUrl": "https://vrm.dev/licenses/1.0/",
+      "modification": "allowModification"
+    },
+    "specVersion": "1.0"
+  }
+}

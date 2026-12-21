@@ -8,7 +8,7 @@ import { ParticleField } from "../features/atmosphere/ParticleField";
 import { CameraNotice } from "../features/camera/CameraNotice";
 import { useCamera } from "../features/camera/useCamera";
 import { usePresenceReport } from "../features/lines/presence";
-import { useMembers } from "../features/members/MembersProvider";
+import { MemberLoadState, useMembers } from "../features/members/MembersProvider";
 import { type Member, toMember } from "../features/members/types";
 import { MemberPicker } from "../features/register/MemberPicker";
 import { judgeLook, type Look, lookText } from "../features/register/quality";
@@ -19,6 +19,7 @@ import { FaceOverlay } from "../features/vision/FaceOverlay";
 import type { AnalyzeResult } from "../features/vision/protocol";
 import { useFaceLoop } from "../features/vision/useFaceLoop";
 import { useVision, type VisionState } from "../features/vision/VisionProvider";
+import { Icon, Identity, Startup } from "../shared/Identity";
 import { TimeGauge } from "../shared/TimeGauge";
 import { fill, Lines } from "../shared/text";
 import { useMotion, usePalette } from "../shared/theme/Theme";
@@ -113,7 +114,7 @@ function cameraCaption(settings: Settings, vision: VisionState, look: Look | nul
 export function RegisterPage() {
   const settings = useSettings();
   if (!settings) {
-    return <div className="grid h-full place-items-center text-haze">準備しています</div>;
+    return <Startup />;
   }
   return <Register settings={settings} />;
 }
@@ -263,11 +264,23 @@ function Register({ settings }: { settings: Settings }) {
     setStep({ step: "capturing", target, samples: [] });
   };
 
+  const [deleteError, setDeleteError] = useState(false);
   const remove = async (member: Member) => {
-    const res = await api.members[":id"].$delete({ param: { id: member.id } });
-    if (res.ok || res.status === 404) setStep({ step: "pick" });
+    try {
+      const res = await api.members[":id"].$delete({ param: { id: member.id } });
+      if (res.ok || res.status === 404) {
+        setStep({ step: "pick" });
+        return;
+      }
+    } catch (error) {
+      console.warn("[register] メンバーを削除できませんでした", error);
+    }
+    setDeleteError(true);
+    sound.play("failed");
   };
 
+  const stage =
+    step.step === "pick" ? 0 : step.step === "ready" || step.step === "capturing" ? 1 : 2;
   const caption = camera === "live" ? cameraCaption(settings, vision.state, look) : "";
   const showFace = latest?.primary && step.step !== "done";
 
@@ -282,9 +295,9 @@ function Register({ settings }: { settings: Settings }) {
         />
       )}
 
-      <div className="relative z-10 grid h-full grid-rows-[auto_1fr] px-14 pt-7 pb-14">
-        <header className="flex items-center gap-8 motion-safe:animate-fade">
-          {text.title && <p className="text-lg font-medium tracking-wide">{text.title}</p>}
+      <div className="kiosk-shell registration">
+        <header className="masthead">
+          <Identity title={text.title} />
           {text.back && (
             <button
               type="button"
@@ -292,45 +305,64 @@ function Register({ settings }: { settings: Settings }) {
               onClick={() => navigate("/kiosk")}
               className="btn ml-auto px-5 py-2"
             >
+              <Icon name="back" />
               {text.back}
             </button>
           )}
         </header>
 
-        <main className="grid min-h-0 grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] gap-20 pt-8">
-          <figure ref={frameRef} className="relative min-h-0 overflow-hidden rounded-[3px] bg-deep">
-            {camera === "live" ? (
-              <>
-                <CyanotypeCamera
-                  video={video}
-                  palette={palette}
-                  treatment={settings.appearance.cameraTreatment}
-                  grain={settings.appearance.grainSize}
-                  motion={motion}
-                  className="absolute inset-0 size-full"
-                />
-                {showFace && latest && (
-                  <FaceOverlay
-                    video={{ width: latest.width, height: latest.height }}
-                    bbox={latest.primary?.bbox ?? null}
-                    landmarks={latest.primary?.landmarks}
+        <main className="kiosk-main">
+          <div className="registration-camera">
+            <figure ref={frameRef} className="camera-frame">
+              {camera === "live" ? (
+                <>
+                  <CyanotypeCamera
+                    video={video}
+                    palette={palette}
+                    treatment={settings.appearance.cameraTreatment}
+                    grain={settings.appearance.grainSize}
+                    motion={motion}
+                    className="absolute inset-0 size-full"
                   />
-                )}
-              </>
-            ) : (
-              <CameraNotice text={settings.kioskText} />
-            )}
-            {caption && step.step !== "done" && (
-              <figcaption className="absolute bottom-0 left-0 max-w-full bg-field px-4 py-2 text-base">
-                {caption}
-              </figcaption>
-            )}
-          </figure>
-
-          <section className="flex min-h-0 flex-col">
-            {step.step === "pick" && (
+                  {showFace && latest && (
+                    <FaceOverlay
+                      video={{ width: latest.width, height: latest.height }}
+                      bbox={latest.primary?.bbox ?? null}
+                      landmarks={latest.primary?.landmarks}
+                    />
+                  )}
+                </>
+              ) : (
+                <CameraNotice text={settings.kioskText} />
+              )}
+              {caption && step.step !== "done" && (
+                <figcaption className="camera-caption" role="status" key={caption}>
+                  {caption}
+                </figcaption>
+              )}
+            </figure>
+          </div>
+          <section className="registration-content on-paper">
+            <ol className="steps" aria-label="登録の流れ">
+              {["名前を選ぶ", "撮影", "確認・保存"].map((title, i) => (
+                <li
+                  key={title}
+                  aria-current={stage === i ? "step" : undefined}
+                  data-complete={i < stage || step.step === "done"}
+                >
+                  {i < stage || step.step === "done" ? (
+                    <Icon name="check" />
+                  ) : (
+                    <span className="font-figure">0{i + 1}</span>
+                  )}
+                  {title}
+                </li>
+              ))}
+            </ol>
+            {step.step === "pick" && !members && <MemberLoadState />}
+            {step.step === "pick" && members && (
               <MemberPicker
-                members={members ?? []}
+                members={members}
                 text={text}
                 onPick={(member) =>
                   setStep({
@@ -355,13 +387,19 @@ function Register({ settings }: { settings: Settings }) {
                 confirmDelete={step.step === "ready" && step.confirmDelete}
                 onStart={() => startCapture(step.target)}
                 onCancel={() => setStep({ step: "pick" })}
-                onAskDelete={(ask) =>
-                  step.step === "ready" && setStep({ ...step, confirmDelete: ask })
-                }
+                onAskDelete={(ask) => {
+                  setDeleteError(false);
+                  if (step.step === "ready") setStep({ ...step, confirmDelete: ask });
+                }}
                 onDelete={(member) => void remove(member)}
               />
             )}
 
+            {step.step === "ready" && step.confirmDelete && deleteError && (
+              <p role="alert" className="text-warn-ink">
+                {settings.memberText.failed}
+              </p>
+            )}
             {step.step === "duplicate" && (
               <Message
                 body={fill(text.duplicate, { name: step.other.name })}
@@ -459,7 +497,7 @@ function Message({
           {body}
         </p>
       )}
-      {actions && <div className="mt-auto flex gap-4">{actions}</div>}
+      {actions && <div className="mt-auto flex flex-wrap gap-4 pt-6">{actions}</div>}
     </div>
   );
 }
@@ -517,13 +555,13 @@ function Capture({
       )}
 
       {/* 撮る枚数だけ枠を並べ、撮れたものから塗る */}
-      <div className="mt-12 flex items-center gap-5" aria-live="polite">
-        <ol className="flex gap-2.5">
+      <div className="mt-8 flex items-center gap-5" aria-live="polite">
+        <ol className="flex flex-1 gap-1">
           {Array.from({ length: total }, (_, index) => (
             <li
               // biome-ignore lint/suspicious/noArrayIndexKey: 何枚目かそのものが意味を持つ
               key={index}
-              className={`size-5 rounded-[2px] border border-paper/70 transition-colors duration-300 ${taken !== null && index < taken ? "bg-paper" : ""}`}
+              className={`h-2 flex-1 border border-field/70 transition-colors duration-300 ${taken !== null && index < taken ? "bg-field" : ""}`}
             />
           ))}
         </ol>
@@ -534,12 +572,12 @@ function Capture({
         )}
       </div>
 
-      <div className="mt-14 flex gap-4">
+      <div className="mt-8 flex flex-wrap gap-4 pb-4">
         {taken === null && (
           <button
             type="button"
             className="btn btn-solid px-10 py-5 text-2xl"
-            disabled={!canStart}
+            disabled={!canStart || confirmDelete}
             data-sound="begin"
             onClick={onStart}
           >
@@ -584,7 +622,7 @@ function Capture({
             text.deleteMember && (
               <button
                 type="button"
-                className="text-lg text-haze underline decoration-dotted underline-offset-4 hover:text-paper"
+                className="text-lg text-haze underline decoration-dotted underline-offset-4 hover:text-field"
                 onClick={() => onAskDelete(true)}
               >
                 {text.deleteMember}

@@ -1,5 +1,5 @@
 import type { MonitorSample, Settings } from "@acs/contracts";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { ConnectionState } from "../../shared/useServerEvents";
 import { useUpstreamStatus } from "../upstream/useUpstreamStatus";
 import { formatBitRate, formatGigabytes, formatPercent } from "./format";
@@ -72,6 +72,7 @@ interface Props {
 export function StatusStrip({ settings, connection, aside }: Props) {
   const { sample, cpuHistory } = useMonitor();
   const queue = useUpstreamStatus().status?.queue;
+  const [expanded, setExpanded] = useState(false);
   const show = settings.monitor.showOnKiosk;
   const online = connection === "open";
 
@@ -79,7 +80,8 @@ export function StatusStrip({ settings, connection, aside }: Props) {
   const upstream = sample ? upstreamText(sample.network.upstream) : null;
 
   return (
-    <footer className="flex items-center gap-9 text-paper">
+    <footer className="status-strip">
+      <span className={online ? "connected" : "disconnected"} aria-hidden="true" />
       <Readout label="サーバー" warn={!online}>
         {online ? "接続中" : "再接続しています"}
       </Readout>
@@ -93,41 +95,52 @@ export function StatusStrip({ settings, connection, aside }: Props) {
 
       {show && sample && (
         <>
-          <span className="flex items-center gap-3">
-            <Readout label="CPU">{formatPercent(sample.cpu.usage)}%</Readout>
-            <Sparkline values={cpuHistory} />
-          </span>
-          <Readout label="メモリ">
-            {formatPercent(sample.memory.usage)}%
-            <span className="ml-2 text-sm text-haze">
-              {formatGigabytes(sample.memory.totalBytes - sample.memory.availableBytes)} /{" "}
-              {formatGigabytes(sample.memory.totalBytes)} GB
+          <button
+            className="monitor-toggle"
+            type="button"
+            aria-expanded={expanded}
+            aria-controls="monitor-info"
+            onClick={() => setExpanded(!expanded)}
+          >
+            端末情報 {expanded ? "−" : "＋"}
+          </button>
+          <div id="monitor-info" data-expanded={expanded}>
+            <span className="flex items-center gap-3">
+              <Readout label="CPU">{formatPercent(sample.cpu.usage)}%</Readout>
+              <Sparkline values={cpuHistory} />
             </span>
-          </Readout>
-          {sample.cpu.temperatureC !== null && (
-            <Readout label="温度">{Math.round(sample.cpu.temperatureC)}℃</Readout>
-          )}
-          {interfaces.length === 0 ? (
-            <Readout label="ネットワーク" warn>
-              つながっていません
-            </Readout>
-          ) : (
-            interfaces.map((i) => (
-              <span key={i.name} className="flex items-baseline gap-4">
-                <Readout label={i.name} warn={i.state === "down"}>
-                  {i.ipv4.join(" ")}
-                </Readout>
-                <span className="font-figure text-base text-haze tabular-nums">
-                  ↓ {formatBitRate(i.rxBytesPerSec)} ↑ {formatBitRate(i.txBytesPerSec)}
-                </span>
+            <Readout label="メモリ">
+              {formatPercent(sample.memory.usage)}%
+              <span className="ml-2 text-sm text-haze">
+                {formatGigabytes(sample.memory.totalBytes - sample.memory.availableBytes)} /{" "}
+                {formatGigabytes(sample.memory.totalBytes)} GB
               </span>
-            ))
-          )}
-          {upstream && (
-            <Readout label="上流 API" warn={upstream.warn}>
-              {upstream.text}
             </Readout>
-          )}
+            {sample.cpu.temperatureC !== null && (
+              <Readout label="温度">{Math.round(sample.cpu.temperatureC)}℃</Readout>
+            )}
+            {interfaces.length === 0 ? (
+              <Readout label="ネットワーク" warn>
+                つながっていません
+              </Readout>
+            ) : (
+              interfaces.map((i) => (
+                <span key={i.name} className="flex flex-wrap items-baseline gap-4">
+                  <Readout label={i.name} warn={i.state === "down"}>
+                    {i.ipv4.join(" ")}
+                  </Readout>
+                  <span className="font-figure text-base text-haze tabular-nums">
+                    ↓ {formatBitRate(i.rxBytesPerSec)} ↑ {formatBitRate(i.txBytesPerSec)}
+                  </span>
+                </span>
+              ))
+            )}
+            {upstream && (
+              <Readout label="上流 API" warn={upstream.warn}>
+                {upstream.text}
+              </Readout>
+            )}
+          </div>
         </>
       )}
 

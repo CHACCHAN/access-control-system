@@ -24,9 +24,9 @@ export function SettingsNav(props: {
   }, [activeCategory]);
 
   return (
-    <nav aria-label="設定のページ" className="flex w-72 shrink-0 flex-col border-r border-field/20">
+    <nav aria-label="設定のページ" className="settings-nav">
       <div className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2">
-        {settingsLayout.map((category) => {
+        {settingsLayout.map((category, index) => {
           const open = category.title === expanded;
           const changed = category.pages.some(hasChanges);
           const listId = `nav-${category.title}`;
@@ -37,22 +37,25 @@ export function SettingsNav(props: {
                 aria-expanded={open}
                 aria-controls={listId}
                 onClick={() => setExpanded(open ? undefined : category.title)}
-                className="flex w-full items-center justify-between px-10 pt-4 pb-3 text-left hover:bg-field/8"
+                className="flex w-full items-center gap-4 px-6 py-4 text-left hover:bg-field/8"
               >
+                <span aria-hidden="true" className="font-figure text-xl">
+                  {String(index + 1).padStart(2, "0")}
+                </span>
                 <span
-                  className={`text-base font-medium ${
+                  className={`text-base font-bold ${
                     category.title === activeCategory ? "text-field" : "text-field/70"
                   }`}
                 >
                   {category.title}
                 </span>
-                <span className="flex items-center gap-3 text-sm text-field/60">
+                <span className="ml-auto flex items-center gap-3 text-sm text-field">
                   {!open && changed && <span className="text-field/80">変更あり</span>}
                   <span aria-hidden="true">{open ? "−" : "+"}</span>
                 </span>
               </button>
               {open && (
-                <div id={listId} className="pb-2">
+                <div id={listId} className="pb-2 motion-safe:animate-fade">
                   {category.pages.map((page) => {
                     const active = page.id === activePageId;
                     return (
@@ -61,7 +64,7 @@ export function SettingsNav(props: {
                         type="button"
                         onClick={() => onOpenPage(page)}
                         aria-current={active ? "page" : undefined}
-                        className={`flex w-full items-center justify-between px-10 py-[7px] text-left text-lg transition-colors ${
+                        className={`flex w-full items-center justify-between py-2.5 pr-4 pl-14 text-left text-base font-medium transition-colors ${
                           active ? "bg-field text-paper" : "hover:bg-field/8"
                         }`}
                       >

@@ -12,6 +12,7 @@ import { CyanotypeCamera } from "./CyanotypeCamera";
 
 interface Props {
   settings: Settings;
+  hasMembers: boolean;
   video: HTMLVideoElement;
   camera: CameraState;
   vision: VisionState;
@@ -40,6 +41,7 @@ function caption(settings: Settings, vision: VisionState, recognition: Recogniti
 /** 呼びかけの見出し、カメラ映像、手の形の案内 */
 export function ScannerPanel({
   settings,
+  hasMembers,
   video,
   camera,
   vision,
@@ -50,16 +52,24 @@ export function ScannerPanel({
 }: Props) {
   const { appearance, kioskText: text } = settings;
   // 設定で改行した所で行を分ける
-  const headline = text.headline.split("\n").filter((line) => line.trim() !== "");
+  const unavailable =
+    camera === "unavailable" ||
+    vision.phase === "error" ||
+    (vision.phase === "models" && vision.models.state === "error");
+  const manual = unavailable && settings.memberSheet.enabled && hasMembers;
+  const headline = (manual ? "名前を選んで\n状態を変更" : unavailable ? "" : text.headline)
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+  const subline = manual ? "一覧から自分の名前を押してください" : unavailable ? "" : text.subline;
   const label = camera === "live" ? caption(settings, vision, recognition) : "";
   const { sighting } = recognition;
 
   return (
-    <section className="flex min-h-0 flex-col gap-8">
-      {(headline.length > 0 || text.subline) && (
-        <div>
+    <section className="scanner" data-live={camera === "live"}>
+      {(headline.length > 0 || subline) && (
+        <div className="instructions">
           {headline.length > 0 && (
-            <h1 className="display text-[4.5rem] leading-[1.15] font-light tracking-[-0.04em] motion-safe:animate-rise">
+            <h1 className="display motion-safe:animate-rise">
               {headline.map((line, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: 行の順番そのものが意味を持つ
                 <span key={index} className="block">
@@ -68,22 +78,16 @@ export function ScannerPanel({
               ))}
             </h1>
           )}
-          {text.subline && (
-            <p
-              className="mt-3 text-xl text-haze motion-safe:animate-rise"
-              style={{ animationDelay: "120ms" }}
-            >
-              {text.subline}
+          {subline && (
+            <p className="motion-safe:animate-rise" style={{ animationDelay: "120ms" }}>
+              {subline}
             </p>
           )}
         </div>
       )}
 
       {/* キャラクタが前まで来て、腕を組んで眺める(寄り道) */}
-      <figure
-        data-character-spot="watch"
-        className="relative min-h-56 flex-1 overflow-hidden rounded-[3px] bg-deep"
-      >
+      <figure data-character-spot="watch" className="camera-frame">
         {camera === "live" ? (
           <>
             <CyanotypeCamera
@@ -104,7 +108,7 @@ export function ScannerPanel({
           <CameraNotice text={text} />
         )}
         {label && (
-          <figcaption className="absolute bottom-0 left-0 max-w-full bg-field px-4 py-2 text-base">
+          <figcaption role="status" key={label} className="camera-caption">
             {label}
             {/* 呼ばない時間の人は、また呼ぶまでの残りを示す */}
             {sighting.kind === "held" && (
@@ -114,7 +118,7 @@ export function ScannerPanel({
         )}
       </figure>
 
-      <GestureGuide settings={settings} />
+      {camera === "live" && <GestureGuide settings={settings} />}
     </section>
   );
 }

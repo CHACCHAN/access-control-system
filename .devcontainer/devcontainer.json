@@ -8,7 +8,10 @@
   "remoteUser": "vscode",
   "updateRemoteUserUID": true,
   "features": {
-    "ghcr.io/chacchan/devcontainer-features/my-assets:latest": {}
+    "ghcr.io/chacchan/devcontainer-features/my-assets:latest": {
+      "blender": true,
+      "blenderVersion": "5.2.3"
+    }
   },
   "forwardPorts": [5173, 3000],
   "portsAttributes": {

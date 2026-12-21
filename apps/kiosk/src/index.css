@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./kiosk.css";
 
 /*
  * ACS2.0 のデザイントークン。
@@ -15,7 +16,7 @@
   --color-deep: #07166f;
   --color-paper: #eef1f8;
   /* 補助の文字と罫線。紙の白を地に溶かして作る */
-  --color-haze: color-mix(in oklab, var(--color-paper) 64%, var(--color-field));
+  --color-haze: color-mix(in oklab, var(--color-paper) 78%, var(--color-field));
   --color-rule: color-mix(in oklab, var(--color-paper) 30%, var(--color-field));
   /* 入力エラーだけに使う */
   --color-warn: #ffb4a3;

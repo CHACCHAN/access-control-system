@@ -25,13 +25,13 @@ export function GestureGuide({ settings }: { settings: Settings }) {
   if (assigned.length === 0) return null;
 
   return (
-    <div className="flex items-center gap-10">
+    <div className="gesture-guide">
       {settings.kioskText.gestureHint && (
-        <p className="text-lg text-haze">{settings.kioskText.gestureHint}</p>
+        <p className="text-base">{settings.kioskText.gestureHint}</p>
       )}
-      <ul className="flex gap-9">
+      <ul className="flex flex-wrap gap-5">
         {assigned.map(({ key, name, Icon, status }) => (
-          <li key={key} className="flex items-center gap-3">
+          <li key={key} className="flex items-center gap-2">
             <Icon className="size-11" />
             <span className="leading-tight">
               <span className="block text-sm text-haze">{name}</span>

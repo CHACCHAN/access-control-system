@@ -10,3 +10,4 @@
 *.wasm binary
 *.vrm  binary
 *.vrma binary
+*.blend binary

@@ -7,6 +7,8 @@ import { type Member, toMember } from "./types";
 interface MembersContextValue {
   /** 読み込み前は null */
   members: Member[] | null;
+  loadFailed: boolean;
+  loadMembers: () => Promise<void>;
   /** 照合に使う顔ベクトル */
   gallery: GalleryEntry[];
 }
@@ -18,11 +20,15 @@ export function MembersProvider({ children }: { children: ReactNode }) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [gallery, setGallery] = useState<GalleryEntry[]>([]);
 
+  const [loadFailed, setLoadFailed] = useState(false);
   const loadMembers = useCallback(async () => {
+    setLoadFailed(false);
     try {
       const res = await api.members.$get();
-      if (res.ok) setMembers((await res.json()).map(toMember));
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setMembers((await res.json()).map(toMember));
     } catch (error) {
+      setLoadFailed(true);
       console.warn("[members] 一覧を取得できません", error);
     }
   }, []);
@@ -55,7 +61,10 @@ export function MembersProvider({ children }: { children: ReactNode }) {
     },
   });
 
-  const value = useMemo(() => ({ members, gallery }), [members, gallery]);
+  const value = useMemo(
+    () => ({ members, gallery, loadFailed, loadMembers }),
+    [members, gallery, loadFailed, loadMembers],
+  );
   return <MembersContext value={value}>{children}</MembersContext>;
 }
 
@@ -63,4 +72,18 @@ export function useMembers() {
   const value = use(MembersContext);
   if (!value) throw new Error("MembersProvider の外で使われています");
   return value;
+}
+
+/** 初回の名簿の読み込みに失敗した場合、画面を離れず再取得できる */
+export function MemberLoadState() {
+  const { loadFailed, loadMembers } = useMembers();
+  if (!loadFailed) return <p role="status">名簿を読み込んでいます</p>;
+  return (
+    <div role="alert">
+      <p>名簿を読み込めませんでした</p>
+      <button type="button" className="btn mt-3" onClick={() => void loadMembers()}>
+        もう一度読み込む
+      </button>
+    </div>
+  );
 }

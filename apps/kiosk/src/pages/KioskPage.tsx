@@ -1,5 +1,5 @@
 import { type AttendanceStatus, characterVoice, type StatusChange } from "@acs/contracts";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "../api";
 import { ParticleField } from "../features/atmosphere/ParticleField";
@@ -23,8 +23,8 @@ import { useSettings, useSettingsContext } from "../features/settings/SettingsPr
 import { sound } from "../features/sound/sound";
 import { speak } from "../features/sound/speech";
 import { useVision } from "../features/vision/VisionProvider";
-import { useNow } from "../shared/hooks/useNow";
 import { usePausableTimeout } from "../shared/hooks/usePausableTimeout";
+import { Icon, Identity, Startup } from "../shared/Identity";
 import { Notice } from "../shared/Notice";
 import { fill } from "../shared/text";
 import { useMotion, usePalette } from "../shared/theme/Theme";
@@ -33,52 +33,6 @@ type StatusTrigger = StatusChange["trigger"];
 
 /** キャラクタは Three.js ごと遅れて読み込む(待ち受けの画面を先に出すため) */
 const CharacterLayer = lazy(() => import("../features/character/CharacterLayer"));
-
-/** 時計。数字が変わった桁だけ、下から繰り上がる */
-function Clock() {
-  const now = useNow();
-  const time = now.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
-  const progress = now.getSeconds() / 60;
-
-  return (
-    <div className="w-fit">
-      <time
-        dateTime={now.toISOString()}
-        className="flex font-figure text-[9.5rem] leading-[0.8] font-extralight tabular-nums"
-      >
-        {Array.from(time).map((char, index) => (
-          <span
-            // 桁の位置と数字の組をキーにして、変わった桁だけ作り直す
-            // biome-ignore lint/suspicious/noArrayIndexKey: 桁の位置そのものが意味を持つ
-            key={`${index}-${char}`}
-            className={`inline-block motion-safe:animate-roll ${char === ":" ? "px-1 text-haze" : ""}`}
-          >
-            {char}
-          </span>
-        ))}
-      </time>
-      {/* 1 分の経過を細い線で示す */}
-      <div className="mt-4 h-px bg-rule">
-        <div
-          className="h-px origin-left bg-paper transition-transform duration-1000 ease-linear"
-          style={{ transform: `scaleX(${progress})` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-function Today() {
-  const now = useNow(30_000);
-  const date = now.toLocaleDateString("ja-JP", { month: "long", day: "numeric" });
-  const weekday = now.toLocaleDateString("ja-JP", { weekday: "long" });
-  return (
-    <p className="pb-6 text-right leading-snug">
-      <span className="block text-2xl font-light">{date}</span>
-      <span className="block text-lg text-haze">{weekday}</span>
-    </p>
-  );
-}
 
 /** いちばん大きな顔の中心を、映像の中の位置(0〜1。画面と同じく鏡に映した向き)で返す */
 function faceSpot(
@@ -93,7 +47,7 @@ function faceSpot(
 export function KioskPage() {
   const settings = useSettings();
   if (!settings) {
-    return <div className="grid h-full place-items-center text-haze">準備しています</div>;
+    return <Startup />;
   }
   return <Kiosk settings={settings} />;
 }
@@ -109,9 +63,13 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
   const [confirming, setConfirming] = useState<Member | null>(null);
   /** 一覧で押して開いたメンバーの ID(メンバーの操作の画面) */
   const [sheetId, setSheetId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
+  const openSheet = useCallback((member: Member) => setSheetId(member.id), []);
+  const [notice, setNotice] = useState<{ id: number; text: string; success?: boolean } | null>(
+    null,
+  );
   /** キャラクタに知らせた最後の出来事(状態を変えた) */
   const [characterCue, setCharacterCue] = useState<CharacterCue | null>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
   // 一覧が変わったら、本人確認中の人の情報(今の状態など)も新しくする
   const current = confirming && (members?.find((m) => m.id === confirming.id) ?? null);
   const sheetMember = sheetId ? (members?.find((m) => m.id === sheetId) ?? null) : null;
@@ -131,6 +89,9 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
 
   // 人がいないときに暗くする・消す。本人確認やメンバーの操作の画面を出している間は人がいるとみなす
   const busy = confirming !== null || sheetId !== null;
+  useLayoutEffect(() => {
+    if (!busy) lastFocus.current?.focus({ preventScroll: true });
+  }, [busy]);
   // 人がいる間は、サーバーにセリフを作らせない(顔認識と CPU を取り合わないように)
   const reportPresence = usePresenceReport({
     enabled: settings.lines.enabled && settings.tts.enabled,
@@ -212,6 +173,30 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
   const applyStatus = async (member: Member, status: AttendanceStatus, trigger: StatusTrigger) => {
     close(member, "status");
     setSheetId(null);
+    // 記録できなかったときは、画面の下にお知らせを出す(選んだ人が気づけるように)
+    const failed = (reason: unknown) => {
+      console.warn("[attendance] 状態を変えられませんでした", reason);
+      sound.play("failed");
+      const text = fill(kioskText.attendanceFailed, {
+        name: member.name,
+        status: settings.status.labels[status],
+      });
+      if (text) setNotice({ id: Date.now(), text });
+    };
+    try {
+      const res = await api.attendance[":memberId"].$post({
+        param: { memberId: member.id },
+        json: { status, trigger },
+      });
+      if (!res.ok) return failed(res.status);
+    } catch (error) {
+      return failed(error);
+    }
+    setNotice({
+      id: Date.now(),
+      text: `${member.name}さんを「${settings.status.labels[status]}」に変更しました`,
+      success: true,
+    });
     setCharacterCue({ id: Date.now(), status });
     if (settings.tts.enabled) {
       const text = fill(settings.tts.phrases[status], { name: member.name }).trim();
@@ -228,29 +213,10 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
         speak(text, voice).catch(warn);
       }
     }
-    // 記録できなかったときは、画面の下にお知らせを出す(選んだ人が気づけるように)
-    const failed = (reason: unknown) => {
-      console.warn("[attendance] 状態を変えられませんでした", reason);
-      sound.play("failed");
-      const text = fill(kioskText.attendanceFailed, {
-        name: member.name,
-        status: settings.status.labels[status],
-      });
-      if (text) setNotice({ id: Date.now(), text });
-    };
-    try {
-      const res = await api.attendance[":memberId"].$post({
-        param: { memberId: member.id },
-        json: { status, trigger },
-      });
-      if (!res.ok) failed(res.status);
-    } catch (error) {
-      failed(error);
-    }
   };
 
   return (
-    <div className="relative h-full">
+    <div className="relative h-full" data-paused={screenOff}>
       <PhotoBackdrop
         source={appearance.photos}
         opacity={appearance.photoOpacity}
@@ -268,26 +234,32 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
         />
       )}
 
-      <div className="relative z-10 grid h-full grid-rows-[auto_1fr_auto] px-14 pt-7 pb-6">
-        <header className="flex items-center gap-8 motion-safe:animate-fade">
-          {kioskText.title && (
-            <p className="text-lg font-medium tracking-wide">{kioskText.title}</p>
-          )}
+      <div
+        className="kiosk-shell"
+        onFocusCapture={(event) => {
+          lastFocus.current = event.target;
+        }}
+        inert={Boolean(current || sheetMember)}
+      >
+        <header className="masthead">
+          <Identity title={kioskText.title} />
           <nav className="ml-auto flex gap-3">
             {kioskText.registerButton && (
-              <Link to="/register" className="btn px-5 py-2">
+              <Link to="/register" className="btn btn-solid">
+                <Icon name="add" />
                 {kioskText.registerButton}
               </Link>
             )}
-            <Link to="/settings" className="btn px-5 py-2">
-              設定
+            <Link to="/settings" className="btn" aria-label="設定">
+              <Icon name="settings" />
+              <span className="max-sm:hidden">設定</span>
             </Link>
           </nav>
         </header>
-
-        <main className="grid min-h-0 grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] gap-20 pt-8 pb-6">
+        <main className="kiosk-main">
           <ScannerPanel
             settings={settings}
+            hasMembers={!!members?.length}
             video={video}
             camera={camera}
             vision={vision.state}
@@ -296,27 +268,13 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
             motion={motion}
             paused={current !== null || sheetMember !== null || screenOff}
           />
-          <div className="flex min-h-0 flex-col gap-10">
-            <div className="flex items-end justify-between motion-safe:animate-fade">
-              <Clock />
-              <Today />
-            </div>
-            {/*
-              スクロールバーは右の余白(px-14)に出して、一覧の右端を時計の行と揃えたままにする。
-              下端は溶かして消し、最後の行がその陰に残らないよう同じだけ下に余白を足す
-            */}
-            {/* 行を押したときの地は左右にはみ出すので、左にも同じだけ余白を足す */}
-            <div
-              data-character-spot="climb"
-              className="scroll-fade -mr-8 -ml-3 min-h-0 overflow-y-auto pr-[calc(2rem-9px)] pb-12 pl-3 [scrollbar-gutter:stable]"
-            >
-              <MemberBoard
-                members={members ?? []}
-                settings={settings}
-                onSelect={sheetEnabled ? (member) => setSheetId(member.id) : undefined}
-              />
-            </div>
-          </div>
+          <MemberBoard
+            members={members}
+            settings={settings}
+            idle={screen.state !== "on"}
+            changeId={characterCue?.id}
+            onSelect={sheetEnabled ? openSheet : undefined}
+          />
         </main>
 
         <StatusStrip settings={settings} connection={connection} />
@@ -370,7 +328,12 @@ function Kiosk({ settings }: { settings: NonNullable<ReturnType<typeof useSettin
         <Notice
           key={notice.id}
           text={notice.text}
-          seconds={settings.display.noticeSeconds}
+          success={notice.success}
+          seconds={
+            notice.success
+              ? Math.min(3, settings.display.noticeSeconds)
+              : settings.display.noticeSeconds
+          }
           onDone={() => setNotice(null)}
         />
       )}

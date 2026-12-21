@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Icon } from "./Identity";
 import { TimeGauge } from "./TimeGauge";
 
 /**
@@ -9,10 +10,12 @@ import { TimeGauge } from "./TimeGauge";
 export function Notice({
   text,
   seconds,
+  success,
   onDone,
 }: {
   text: string;
   seconds: number;
+  success?: boolean;
   onDone: () => void;
 }) {
   // 呼ぶ側が毎回作る関数でも数え直さないよう、最新のものを ref で持つ
@@ -26,16 +29,18 @@ export function Notice({
   return (
     <output
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-24 z-40 flex justify-center px-14"
+      className="pointer-events-none fixed inset-x-0 bottom-16 z-40 flex justify-center px-4"
     >
       <button
         type="button"
         data-sound="none"
         onClick={onDone}
-        className="on-paper pointer-events-auto relative max-w-4xl overflow-hidden rounded-[3px] bg-paper px-8 py-5 text-left text-2xl leading-snug text-warn-ink shadow-[0_0_0_1px_var(--color-warn-ink)] motion-safe:animate-rise"
+        className={`pointer-events-auto relative flex items-center gap-3 overflow-hidden border-2 px-6 py-4 text-left text-xl font-medium wrap-anywhere motion-safe:animate-rise ${success ? "border-paper bg-deep text-paper" : "border-warn-ink bg-paper text-warn-ink"}`}
       >
+        {success && <Icon name="check" />}
         {text}
-        <TimeGauge mode="drain" seconds={seconds} tone="warn" />
+        <Icon name="close" />
+        <TimeGauge mode="drain" seconds={seconds} tone={success ? "paper" : "warn"} />
       </button>
     </output>
   );

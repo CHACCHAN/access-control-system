@@ -42,14 +42,13 @@ export function PhotoBackdrop({
   if (!current) return null;
 
   // 濃さは外側に持たせる(写真のアニメーションが透明度を動かすため)。
-  // 見出しと時計のある上の方は濃く、名前が並ぶ下の方は薄くして、文字を読みやすくする
+  // 大きな見出しや下の帯に重なる所では写真の濃さを落とす
   const frame: CSSProperties = {
     opacity,
-    maskImage:
-      "linear-gradient(to bottom, black 0%, black 22%, rgb(0 0 0 / 0.4) 48%, rgb(0 0 0 / 0.28) 100%)",
+    maskImage: "linear-gradient(to bottom, rgb(0 0 0 / 0.2) 0%, black 65%, rgb(0 0 0 / 0.55) 100%)",
   };
   const photo: CSSProperties = {
-    filter: "url(#cyano-backdrop)",
+    willChange: "transform",
     // 切り替わるときに浮かび上がり、表示中はゆっくり寄る
     animation: `fade 2.4s ease-out both, drift ${intervalSeconds}s linear both`,
     animationPlayState: paused ? "paused" : "running",
@@ -58,10 +57,17 @@ export function PhotoBackdrop({
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden min-[901px]:right-[53%]"
       style={frame}
     >
-      <img key={current} src={current} alt="" className="size-full object-cover" style={photo} />
+      <div key={current} className="size-full" style={photo}>
+        <img
+          src={current}
+          alt=""
+          className="size-full object-cover"
+          style={{ filter: "url(#cyano-backdrop)" }}
+        />
+      </div>
     </div>
   );
 }

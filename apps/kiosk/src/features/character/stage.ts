@@ -918,9 +918,11 @@ export class CharacterStage {
    * 入れ替えの間は、しぐさを待たせる(粒のときは立ち止まり、歩いて出入りするときは歩かせる)
    */
   private stepWalker(dt: number, options: StageOptions, config: BrainConfig) {
+    // 待ち受けでは、初めに名簿が読めるよう歩行範囲の左側から出す。
+    // その後の歩行、寄り道や、設定画面のプレビューには範囲全体を使う。
+    const startWidth = (config.maxX - config.minX) * (this.liveInUi ? 0.4 : 1);
     let brain =
-      this.brain ??
-      createBrain(config.minX + Math.random() * (config.maxX - config.minX), config, Math.random);
+      this.brain ?? createBrain(config.minX + Math.random() * startWidth, config, Math.random);
     const swap = this.swap;
     const ready = !swap && !this.incoming && brain.pace === 0 && Math.abs(brain.yaw) < READY_YAW;
     this.director = stepDirector(
@@ -1395,6 +1397,13 @@ export class CharacterStage {
     const { options } = this;
     if (this.grip || this.press || !options || !this.canTouch()) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    // 移動中の体と名簿などが重なっていても、画面の操作を優先する
+    if (
+      this.liveInUi &&
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, select, textarea")
+    )
+      return;
     const point = this.toWorld(event.clientX, event.clientY);
     if (!this.hits(event.clientX, event.clientY, point)) return;
     // 体を押したので、下のボタンなどには届けない

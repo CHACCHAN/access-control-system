@@ -47,6 +47,9 @@ export function ThemeVars() {
     root.setProperty("--color-field", appearance.fieldColor);
     root.setProperty("--color-deep", appearance.deepColor);
     root.setProperty("--color-paper", appearance.paperColor);
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", appearance.fieldColor);
   }, [appearance]);
 
   useEffect(() => {
@@ -81,7 +84,36 @@ export function CyanoFilter() {
           mixRgb(field, paper, 0.42),
         ]}
       />
+      <LogoTintFilterDef id="cyano-logo" shadow={deep} ink={paper} />
+      <LogoTintFilterDef id="cyano-logo-paper" shadow={deep} ink={field} />
     </svg>
+  );
+}
+
+/**
+ * 2 色構成のロゴ画像(影の青・紙の白)を、現在のテーマ色へノイズなしで写す SVG フィルター。
+ * 青地では deep → paper、白地(.on-paper)では deep → field へ滑らかに写す。
+ */
+function LogoTintFilterDef({ id, shadow, ink }: { id: string; shadow: Rgb; ink: Rgb }) {
+  const table = (channel: 0 | 1 | 2) => `${shadow[channel].toFixed(3)} ${ink[channel].toFixed(3)}`;
+  return (
+    <filter id={id} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
+      <feColorMatrix
+        type="matrix"
+        values="0.3 0.59 0.11 0 0  0.3 0.59 0.11 0 0  0.3 0.59 0.11 0 0  0 0 0 1 0"
+        result="gray"
+      />
+      <feComponentTransfer in="gray" result="norm">
+        <feFuncR type="linear" slope="1.2" intercept="-0.13" />
+        <feFuncG type="linear" slope="1.2" intercept="-0.13" />
+        <feFuncB type="linear" slope="1.2" intercept="-0.13" />
+      </feComponentTransfer>
+      <feComponentTransfer in="norm">
+        <feFuncR type="table" tableValues={table(0)} />
+        <feFuncG type="table" tableValues={table(1)} />
+        <feFuncB type="table" tableValues={table(2)} />
+      </feComponentTransfer>
+    </filter>
   );
 }
 

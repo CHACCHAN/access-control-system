@@ -6,6 +6,7 @@ import {
 } from "@acs/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { Icon, Identity, Startup } from "../../shared/Identity";
 import { sound } from "../sound/sound";
 import { DraftValues } from "./draft";
 import {
@@ -51,7 +52,7 @@ function savePageId(id: string) {
  * 変更は下書きに溜め、「保存」でまとめて送る。
  */
 export function SettingsPage() {
-  const { snapshot, loadError, connection, save } = useSettingsContext();
+  const { snapshot, connection, save } = useSettingsContext();
   const [activePageId, setActivePageId] = useState(() => savedPageId() ?? layoutPages[0]?.id);
   /** さがす言葉。空でなければ、ページの代わりにさがした結果を出す */
   const [query, setQuery] = useState("");
@@ -76,13 +77,7 @@ export function SettingsPage() {
   const category = settingsLayout.find((c) => c.pages.includes(page as LayoutPage));
   const hits = useMemo(() => searchSettings(query, (key) => formFields.get(key)?.node), [query]);
 
-  if (!snapshot) {
-    return (
-      <div className="grid h-full place-items-center text-haze">
-        {loadError ? `設定を読み込めませんでした: ${loadError}` : "読み込み中…"}
-      </div>
-    );
-  }
+  if (!snapshot) return <Startup />;
 
   const displayedValue = (key: SettingKey) => {
     if (key in draft) return draft[key];
@@ -140,6 +135,7 @@ export function SettingsPage() {
     setResets(new Set());
     setErrors({});
     setNotice(null);
+    setLeaving(false);
   };
 
   const submit = async () => {
@@ -186,11 +182,26 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="on-paper flex h-full flex-col bg-paper text-field">
-      <header className="flex items-center gap-8 border-b border-field/20 px-12 py-5">
+    <div className="preferences flex h-full flex-col bg-paper text-field">
+      <header className="masthead bg-field text-paper">
+        <Identity title="設定" />
+        <h1 className="sr-only">設定</h1>
+        <label className="settings-search">
+          <Icon name="search" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="設定をさがす"
+            aria-label="設定をさがす"
+            autoComplete="off"
+            spellCheck={false}
+            className="w-full min-w-0 py-2 outline-none placeholder:text-paper/80"
+          />
+        </label>
         <Link
           to="/kiosk"
-          className="btn px-5 py-2"
+          className="btn ml-auto"
           onClick={(event) => {
             // 保存していない変更があれば、黙って捨てずに確かめる
             if (dirtyCount === 0) return;
@@ -198,21 +209,13 @@ export function SettingsPage() {
             setLeaving(true);
           }}
         >
+          <Icon name="back" />
           キオスクに戻る
         </Link>
-        <h1 className="display text-4xl font-light">設定</h1>
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="設定をさがす"
-          aria-label="設定をさがす"
-          autoComplete="off"
-          spellCheck={false}
-          className="field w-96 text-lg"
-        />
+      </header>
+      <div className="on-paper">
         {leaving && dirtyCount > 0 ? (
-          <div className="ml-auto flex items-center gap-4" role="alert">
+          <div className="leave-prompt" role="alert">
             <p className="font-medium text-warn-ink">
               保存していない変更が {dirtyCount} 件あります。捨てて戻りますか
             </p>
@@ -237,21 +240,43 @@ export function SettingsPage() {
           </div>
         ) : (
           connection !== "open" && (
-            <p className="ml-auto font-medium text-warn-ink">
+            <p className="px-4 py-2 text-center font-medium text-warn-ink">
               サーバーとの接続が切れています。保存はつながってからにしてください
             </p>
           )
         )}
-      </header>
-
-      <div className="flex min-h-0 flex-1">
+      </div>
+      <div className="on-paper settings-body" inert={saving}>
+        <select
+          className="compact-nav field"
+          aria-label="設定のページ"
+          value={query.trim() ? "" : page?.id}
+          onChange={(event) => {
+            const target = layoutPages.find((p) => p.id === event.target.value);
+            if (target) openPage(target);
+          }}
+        >
+          <option disabled value="">
+            検索結果
+          </option>
+          {settingsLayout.map((group) => (
+            <optgroup label={group.title} key={group.title}>
+              {group.pages.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                  {pageHasChanges(p) ? "（変更あり）" : ""}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
         <SettingsNav
           activePageId={query.trim() ? null : (page?.id ?? null)}
           onOpenPage={openPage}
           hasChanges={pageHasChanges}
         />
 
-        <main className="min-w-0 flex-1 overflow-y-auto px-14 pt-10 pb-24">
+        <main key={query.trim() ? "search" : page?.id} className="min-w-0 flex-1 overflow-y-auto">
           <DraftValues value={displayedValue}>
             {query.trim() ? (
               <SearchView query={query} hits={hits} rows={rows} onOpenPage={openPage} />
@@ -279,10 +304,23 @@ export function SettingsPage() {
         </main>
       </div>
 
-      <footer className="flex items-center justify-end gap-4 border-t border-field/20 px-12 py-4">
-        {errors._ && <p className="mr-auto font-medium text-warn-ink">{errors._}</p>}
-        {notice && dirtyCount === 0 && <p className="mr-auto font-medium">{notice}</p>}
-        {dirtyCount > 0 && <p className="text-field/70">{dirtyCount} 件の変更</p>}
+      <footer className="on-paper settings-actions" data-dirty={dirtyCount > 0}>
+        {errors._ && (
+          <p role="alert" className="mr-auto font-medium text-warn-ink">
+            {errors._}
+          </p>
+        )}
+        {notice && dirtyCount === 0 && (
+          <p role="status" className="mr-auto flex items-center gap-2 font-medium">
+            <Icon name="check" />
+            {notice}
+          </p>
+        )}
+        {dirtyCount > 0 && (
+          <p role="status" className="mr-auto font-bold">
+            未保存 {dirtyCount} 件
+          </p>
+        )}
         <button
           type="button"
           onClick={discard}

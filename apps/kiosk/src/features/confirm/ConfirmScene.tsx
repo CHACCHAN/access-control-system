@@ -1,7 +1,9 @@
 import { ATTENDANCE_STATUSES, type AttendanceStatus, type Settings } from "@acs/contracts";
 import type { HandGesture } from "@acs/vision";
 import { useEffect, useRef } from "react";
+import { useDialog } from "../../shared/hooks/useDialog";
 import { endsAtOf, type PausableTimer } from "../../shared/hooks/usePausableTimeout";
+import { Icon } from "../../shared/Identity";
 import { TimeGauge } from "../../shared/TimeGauge";
 import type { Palette } from "../../shared/theme/Theme";
 import { atmosphere } from "../atmosphere/atmosphere";
@@ -51,6 +53,7 @@ export function ConfirmScene({
   onSelect,
   onReject,
 }: Props) {
+  const dialog = useDialog(onReject);
   const frameRef = useRef<HTMLElement>(null);
   const labels = settings.status.labels;
   const text = settings.confirmText;
@@ -82,10 +85,11 @@ export function ConfirmScene({
 
   return (
     <div
+      {...dialog}
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-name"
-      className="fixed inset-0 z-30 grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-16 bg-field px-14 py-12 motion-safe:animate-fade"
+      className="scene confirm-scene"
     >
       <figure ref={frameRef} className="relative min-h-0 overflow-hidden rounded-[3px] bg-deep">
         <FollowCamera
@@ -99,19 +103,20 @@ export function ConfirmScene({
       </figure>
 
       {/* キャラクタの定位置: この列の、状態のボタンより上に大きく出る */}
-      <div data-character-home className="flex min-h-0 flex-col">
+      <div data-character-home className="confirm-info">
         {text.lead && <p className="text-xl text-haze motion-safe:animate-fade">{text.lead}</p>}
         <h2
           id="confirm-name"
-          className="display mt-4 text-[8.5rem] leading-none font-light motion-safe:animate-develop"
-          style={{ animationDelay: "250ms" }}
+          data-long={member.name.length > 10}
+          className="display scene-name motion-safe:animate-develop"
+          style={{ animationDelay: "90ms" }}
         >
           {member.name}
         </h2>
         {text.question && (
           <p
-            className="display mt-5 text-6xl font-light motion-safe:animate-develop"
-            style={{ animationDelay: "550ms" }}
+            className="display mt-4 text-3xl font-medium lg:text-5xl motion-safe:animate-develop"
+            style={{ animationDelay: "160ms" }}
           >
             {text.question}
           </p>
@@ -119,13 +124,13 @@ export function ConfirmScene({
         {text.current && (
           <p
             className="mt-8 text-xl text-haze motion-safe:animate-fade"
-            style={{ animationDelay: "800ms" }}
+            style={{ animationDelay: "200ms" }}
           >
             {text.current.replaceAll("{status}", labels[member.status])}
           </p>
         )}
 
-        <div data-character-home-floor className="mt-auto grid grid-cols-3 gap-4">
+        <div data-character-home-floor className="mt-auto choices">
           {ATTENDANCE_STATUSES.map((status, index) => {
             const shapes = gesturesOn ? gesturesFor(settings, status) : [];
             const isCurrent = status === member.status;
@@ -138,10 +143,13 @@ export function ConfirmScene({
                 disabled={isCurrent}
                 data-sound="confirm"
                 onClick={(event) => select(status, event.currentTarget)}
-                className={`btn relative h-40 flex-col items-start justify-between overflow-hidden p-6 text-left motion-safe:animate-rise ${seen || counting ? "bg-paper/12" : ""}`}
-                style={{ animationDelay: `${900 + index * 90}ms` }}
+                className="btn choice"
+                data-current={isCurrent}
+                data-seen={seen || !!counting}
+                style={{ animationDelay: `${100 + index * 55}ms` }}
               >
-                <span className="flex w-full items-start justify-between gap-3">
+                <span className="choice-shapes">
+                  {shapes.length === 0 && <Icon name={status} />}
                   {/* 同じ状態に手の形を 2 つ以上割り当てたときは、すべて並べる */}
                   <span className="flex gap-1">
                     {shapes.map(({ key, Icon }) => (
@@ -160,7 +168,7 @@ export function ConfirmScene({
                     )
                   )}
                 </span>
-                <span className="flex w-full items-baseline justify-between">
+                <span className="choice-title">
                   <span className="display text-4xl font-medium">{labels[status]}</span>
                   {isCurrent && text.currentBadge && (
                     <span className="text-base">{text.currentBadge}</span>
@@ -175,10 +183,7 @@ export function ConfirmScene({
           })}
         </div>
 
-        <div
-          className="mt-6 flex items-center justify-between gap-6 motion-safe:animate-fade"
-          style={{ animationDelay: "1200ms" }}
-        >
+        <div className="confirm-help">
           <div className="text-lg text-haze">
             {hint && <p>{hint}</p>}
             {showThumbsDown && <p>{text.hintThumbsDown}</p>}
@@ -187,7 +192,7 @@ export function ConfirmScene({
             type="button"
             data-sound="back"
             onClick={onReject}
-            className={`btn px-8 py-4 text-xl ${gesturesOn && rejectByThumbsDown && hand.detected === "thumbsDown" ? "bg-paper/12" : ""}`}
+            className={`btn shrink-0 px-6 py-4 text-lg ${gesturesOn && rejectByThumbsDown && hand.detected === "thumbsDown" ? "bg-paper/12" : ""}`}
           >
             {text.reject}
           </button>

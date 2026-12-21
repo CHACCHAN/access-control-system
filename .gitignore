@@ -4,7 +4,11 @@ dist/
 *.tsbuildinfo
 
 # devcontainer と本番のサービスデータ (postgres / redis / モデル / DB の退避)
-.devcontainer/data/
+.devcontainer/data/*
+!.devcontainer/data/characters/
+.devcontainer/data/characters/*
+!.devcontainer/data/characters/remodeled/
+*.blend[0-9]*
 prod/data/
 prod/backups/
 
